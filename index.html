@@ -82,6 +82,13 @@ table.entry tfoot td{color:var(--muted);font-weight:600;border-bottom:0}
 .mini{border:0;background:none;color:var(--muted);cursor:pointer;padding:0 2px;font-size:15px}
 .mini:hover{color:var(--loss)}
 @media (max-width:760px){.board.four{grid-template-columns:1fr 1fr}.board.four .net{grid-column:1/-1}}
+.meter{height:8px;border-radius:4px;background:var(--bg);min-width:80px;overflow:hidden}
+.meter>i{display:block;height:100%;background:var(--muted);border-radius:4px}
+table.flow td:nth-child(4){width:30%}
+table.flow tr.total td{font-weight:600;color:var(--text);border-top:2px solid var(--line)}
+table.flow tr.grp td{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em;padding-top:14px}
+select.inp{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;color:var(--text)}
+@media (max-width:480px){nav{width:100%;justify-content:space-between}nav button{padding:7px 10px;font-size:15px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -89,7 +96,7 @@ table.entry tfoot td{color:var(--muted);font-weight:600;border-bottom:0}
 <div class="wrap">
   <header>
     <div><h1>Helmet Live</h1><div class="sub">Daily profit &amp; loss</div></div>
-    <nav role="tablist"><button data-tab="days" aria-selected="true">Dashboard</button><button data-tab="log" aria-selected="false">Log a day</button><button data-tab="setup" aria-selected="false">Setup</button></nav>
+    <nav role="tablist"><button data-tab="days" aria-selected="true">Dashboard</button><button data-tab="log" aria-selected="false">Log a day</button><button data-tab="exp" aria-selected="false">Expenses</button><button data-tab="setup" aria-selected="false">Setup</button></nav>
   </header>
   <main id="view"></main>
 </div>
@@ -107,7 +114,7 @@ const DEFAULT_CONFIG = {
 };
 const DAY_NON_COST = ['Date', 'Sales', 'GMV', 'Orders', 'Breaks', 'Helmets', 'Profit', 'Margin', 'Fees', 'id'];
 const COLORS = ['#c9b800', '#9b7bff', '#5fd1c1', '#ff9f6b', '#e57bd8', '#7bb6ff'];
-const S = { days: [], breaks: [], baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
+const S = { days: [], breaks: [], expenses: [], expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
   metric: 'profit', group: localStorage.getItem('pl_group') || 'day', tiktok: null, entryDate: null,
   notCost: JSON.parse(localStorage.getItem('pl_not_cost') || '[]') };
 
@@ -155,10 +162,35 @@ const rowCost = b => boxCost(b) + breakExtraCols().reduce((a, c) => a + num(b[c]
 function breakers(){ const s = new Set(S.cfg.breakers); S.breaks.forEach(b => b.Breaker && s.add(b.Breaker)); return [...s]; }
 const colorOf = name => COLORS[breakers().indexOf(name) % COLORS.length] || 'var(--muted)';
 
+/* ---------- Overhead expenses (Expenses table) ---------- */
+const EXP_CATS = ['Payroll', 'Rent', 'Software', 'Supplies', 'Ads', 'Giveaways', 'Utilities', 'Other'];
+const expAmt = e => Number(e.Amount) || 0;
+const expRep = e => { const r = e.Repeats || ''; return /month/i.test(r) ? 'Monthly' : /(2|two|bi).*week|biweekly/i.test(r) ? 'Every 2 weeks' : /week/i.test(r) ? 'Weekly' : 'One time'; };
+const REPEATS = ['One time', 'Weekly', 'Every 2 weeks', 'Monthly'];
+const expDate = (e, k = 'Date') => String(e[k] || '').slice(0, 10);
+const daysInMonth = k => new Date(+k.slice(0, 4), +k.slice(5, 7), 0).getDate();
+const expActive = e => expRep(e) !== 'One time' && (!expDate(e, 'End Date') || expDate(e, 'End Date') >= todayK());
+const expPerMonth = e => ({ Weekly: expAmt(e) * 52 / 12, 'Every 2 weeks': expAmt(e) * 26 / 12 })[expRep(e)] ?? expAmt(e);
+// One-time expenses land on their date. Weekly and monthly ones are spread evenly over each day,
+// from their start date to their end date (or today), so any day, week or month gets its fair share.
+function overheadByDay(){
+  const out = {}, t = todayK();
+  const add = (k, cat, amt) => { const o = (out[k] ||= { total: 0, by: {} }); o.total += amt; o.by[cat] = (o.by[cat] || 0) + amt; };
+  S.expenses.forEach(e => {
+    const start = expDate(e), amt = expAmt(e), cat = e.Category || 'Other', rep = expRep(e);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !amt) return;
+    if (rep === 'One time') return add(start, cat, amt);
+    const end = [expDate(e, 'End Date') || t, t].sort()[0];
+    for (let k = start, n = 0; k <= end && n < 3700; k = shift(k, 1), n++) add(k, cat, rep === 'Weekly' ? amt / 7 : rep === 'Every 2 weeks' ? amt / 14 : amt / daysInMonth(k));
+  });
+  return out;
+}
+
 /* ---------- Build each day: TikTok sales + your breaker rows ---------- */
 function buildDays(){
-  const map = {}, dCols = dayCostCols();
+  const map = {}, dCols = dayCostCols(), oh = overheadByDay();
   const get = k => (map[k] ||= { date: k, row: null, rows: [] });
+  Object.keys(oh).forEach(get);
   S.days.forEach(d => d.Date && (get(d.Date).row = d));
   S.breaks.forEach(b => b.Date && get(b.Date).rows.push(b));
   return Object.values(map).map(x => {
@@ -167,7 +199,10 @@ function buildDays(){
     const fees = x.row ? dayFees(x.row) : 0;
     const dayCost = dCols.reduce((a, c) => a + num(x.row?.[c]), 0) + fees;
     const costs = dayCost + rs.reduce((a, b) => a + rowCost(b), 0);
-    const profit = typeof x.row?.Profit === 'number' ? x.row.Profit : sales - costs;
+    const overhead = oh[x.date]?.total || 0, overheadBy = oh[x.date]?.by || {};
+    const profit = (typeof x.row?.Profit === 'number' ? x.row.Profit : sales - costs) - overhead;
+    const boxCostT = rs.reduce((a, b) => a + boxCost(b), 0), shipT = dCols.includes('Shipping') ? num(x.row?.Shipping) : 0;
+    const otherT = costs - boxCostT - fees - shipT;
     const byProd = {}; S.cfg.products.forEach(p => byProd[p.name] = rs.reduce((a, b) => a + num(b[p.field]), 0));
     const boxes = Object.values(byProd).reduce((a, n) => a + n, 0), helmets = boxes;
     // Split the day's sales across breakers: own Sales if typed, the rest by helmets opened
@@ -180,7 +215,8 @@ function buildDays(){
       const s = (typeof b.Sales === 'number' ? b.Sales : 0) + share;
       return { b, sales: s, costs: rowCost(b) + (sales ? dayCost * s / sales : dayCost / rs.length), helmets: boxesOf(b), boxes: boxesOf(b) };
     });
-    return { date: x.date, row: x.row, rows: rs, alloc, sales, costs, profit, helmets, boxes, byProd, orders: num(x.row?.Orders), hasCosts: rs.length > 0 || typeof x.row?.Profit === 'number', fees, shipping: num(x.row?.Shipping) };
+    return { date: x.date, row: x.row, rows: rs, alloc, sales, costs, profit, helmets, boxes, byProd, orders: num(x.row?.Orders), hasCosts: rs.length > 0 || typeof x.row?.Profit === 'number', fees, shipping: num(x.row?.Shipping),
+      overhead, overheadBy, expenses: costs + overhead, split: { boxes: boxCostT, fees, shipping: shipT, other: otherT } };
   }).sort((a, b) => a.date.localeCompare(b.date));
 }
 function bounds(){
@@ -190,9 +226,10 @@ function bounds(){
 }
 const inRange = list => { const [a, b] = bounds(); return list.filter(d => d.date >= a && d.date <= b); };
 function sum(days){
-  const t = { sales: 0, costs: 0, profit: 0, helmets: 0, boxes: 0, orders: 0, byProd: {} };
+  const t = { sales: 0, costs: 0, profit: 0, helmets: 0, boxes: 0, orders: 0, byProd: {}, overhead: 0, expenses: 0, overheadBy: {}, split: { boxes: 0, fees: 0, shipping: 0, other: 0 } };
   S.cfg.products.forEach(p => t.byProd[p.name] = 0);
-  days.forEach(d => { t.sales += d.sales; t.costs += d.costs; t.profit += d.profit; t.helmets += d.helmets; t.boxes += d.boxes; t.orders += d.orders; Object.entries(d.byProd).forEach(([k, n]) => t.byProd[k] = (t.byProd[k] || 0) + n); });
+  days.forEach(d => { t.sales += d.sales; t.costs += d.costs; t.profit += d.profit; t.overhead += d.overhead; t.expenses += d.expenses;
+    Object.entries(d.split).forEach(([k, n]) => t.split[k] += n); Object.entries(d.overheadBy).forEach(([k, n]) => t.overheadBy[k] = (t.overheadBy[k] || 0) + n); t.helmets += d.helmets; t.boxes += d.boxes; t.orders += d.orders; Object.entries(d.byProd).forEach(([k, n]) => t.byProd[k] = (t.byProd[k] || 0) + n); });
   return t;
 }
 const prodSplit = bp => S.cfg.products.map(p => `${fmtN(bp[p.name] || 0)} ${esc(p.name)}`).join(', ');
@@ -227,6 +264,23 @@ function bindRange(v){
   $('#rTo', v)?.addEventListener('change', e => { S.to = e.target.value; render(); });
 }
 
+/* ---------- Where the money went ---------- */
+function flowTable(t){
+  if (!t.sales && !t.expenses) return '';
+  const row = (name, n, cls = '') => `<tr class="${cls}"><td>${esc(name)}</td><td>${money(n)}</td><td>${t.sales ? pct(n / t.sales) : ''}</td><td><div class="meter"><i style="width:${t.sales ? Math.min(100, Math.abs(n) / t.sales * 100) : 0}%"></i></div></td></tr>`;
+  const ohCats = Object.entries(t.overheadBy).filter(([, n]) => n > 0.005).sort((a, b) => b[1] - a[1]);
+  return `<section><h2>Where the money went</h2><p class="hint">Every expense in this range, as a share of GMV. Repeating overhead is spread evenly across the days it covers.</p>
+    <div class="scroll"><table class="flow"><thead><tr><th>Item</th><th>Amount</th><th>% of GMV</th><th></th></tr></thead><tbody>
+    <tr class="total"><td>GMV</td><td>${money(t.sales)}</td><td>${t.sales ? '100.0%' : ''}</td><td></td></tr>
+    <tr class="grp"><td colspan="4">Stream costs</td></tr>
+    ${row('Boxes', t.split.boxes)}${row(`TikTok fees`, t.split.fees)}${row('Shipping', t.split.shipping)}${Math.abs(t.split.other) > 0.005 ? row('Other daily costs', t.split.other) : ''}
+    <tr class="grp"><td colspan="4">Overhead</td></tr>
+    ${ohCats.length ? ohCats.map(([k, n]) => row(k, n)).join('') : `<tr><td colspan="4" style="text-align:left;color:var(--muted)">None in this range. Add payroll, rent and other bills on the Expenses tab.</td></tr>`}
+    ${row('Total expenses', t.expenses, 'total')}
+    <tr class="total"><td>Net profit</td><td class="${t.profit < 0 ? 'neg' : 'pos'}">${money(t.profit)}</td><td class="${t.profit < 0 ? 'neg' : 'pos'}">${t.sales ? pct(t.profit / t.sales) : ''}</td><td></td></tr>
+    </tbody></table></div></section>`;
+}
+
 /* ---------- Dashboard ---------- */
 function renderDays(){
   const v = $('#view'), days = inRange(buildDays()), t = sum(days), [a, b] = bounds();
@@ -255,19 +309,22 @@ function renderDays(){
     <p class="hint">${!lo ? '' : lo === hi ? esc(dayLabel(lo, true)) : `${esc(dayLabel(lo, true))} to ${esc(dayLabel(hi, true))}`}</p>
     <div class="board four">
       <div><div class="lbl">GMV</div><div class="num">${money(t.sales, true)}</div><div class="foot">${t.orders} orders</div></div>
-      <div class="net"><div class="lbl">Profit</div><div class="num ${t.profit < 0 ? 'neg' : ''}">${money(t.profit, true)}</div><div class="foot">${pct(t.sales ? t.profit / t.sales : 0)} margin</div></div>
-      <div><div class="lbl">Costs</div><div class="num">${money(t.costs, true)}</div><div class="foot">boxes, shipping, fees</div></div>
+      <div class="net"><div class="lbl">Net profit</div><div class="num ${t.profit < 0 ? 'neg' : ''}">${money(t.profit, true)}</div><div class="foot">${pct(t.sales ? t.profit / t.sales : 0)} margin, after every expense</div></div>
+      <div><div class="lbl">Total expenses</div><div class="num">${money(t.expenses, true)}</div><div class="foot">${money(t.costs, true)} stream costs + ${money(t.overhead, true)} overhead</div></div>
       <div><div class="lbl">Helmets opened</div><div class="num">${fmtN(t.boxes)}</div><div class="foot">${prodSplit(t.byProd)}${perWeek !== null ? `<br>${fmtN(perWeek)} per week` : ''}</div></div>
     </div>
     <div class="stats">
       <div><div class="k">Sales per helmet</div><div class="v">${money(t.boxes ? t.sales / t.boxes : 0)}</div></div>
-      <div><div class="k">Cost per helmet</div><div class="v">${money(t.boxes ? t.costs / t.boxes : 0)}</div></div>
+      <div><div class="k">Expense per helmet</div><div class="v">${money(t.boxes ? t.expenses / t.boxes : 0)}</div></div>
       <div><div class="k">Profit per helmet</div><div class="v ${t.profit < 0 ? 'neg' : 'pos'}">${money(t.boxes ? t.profit / t.boxes : 0)}</div></div>
+      <div><div class="k">Profit before overhead</div><div class="v ${t.sales - t.costs < 0 ? 'neg' : 'pos'}">${money(t.sales - t.costs)}</div></div>
       <div><div class="k">Helmets per stream day</div><div class="v">${fmtN(days.filter(d => d.boxes).length ? t.boxes / days.filter(d => d.boxes).length : 0)}</div></div>
     </div>
     ${missing ? `<div class="banner">${missing} day${missing > 1 ? 's have' : ' has'} sales but nothing logged yet. Add them on the Log a day tab.</div>` : ''}
+    ${S.expMissing ? `<div class="banner">Overhead isn't counted yet: there's no Expenses table in Airtable. See the Expenses tab.</div>` : ''}
+    ${flowTable(t)}
 
-    <section><h2>By breaker</h2><p class="hint">Each day's sales are split by helmets opened.</p>
+    <section><h2>By breaker</h2><p class="hint">Each day's sales are split by helmets opened. Profit here is before overhead.</p>
       ${perList.length ? `<div class="scroll"><table><thead><tr><th>Breaker</th>${S.cfg.products.map(p => `<th>${esc(p.name)}</th>`).join('')}<th>Total</th><th>Sales</th><th>Profit</th><th>Per helmet</th></tr></thead><tbody>
       ${perList.map(([k, p]) => `<tr><td><span class="who" style="background:${colorOf(k)}"></span>${esc(k)}</td>${S.cfg.products.map(pr => `<td>${p.byProd[pr.name] ? fmtN(p.byProd[pr.name]) : ''}</td>`).join('')}<td>${p.boxes ? fmtN(p.boxes) : ''}</td><td>${money(p.sales)}</td><td class="${p.sales - p.costs < 0 ? 'neg' : 'pos'}">${money(p.sales - p.costs)}</td><td>${p.boxes ? money((p.sales - p.costs) / p.boxes) : ''}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="empty">Nothing logged in this range.</div>`}</section>
@@ -276,8 +333,8 @@ function renderDays(){
       <div class="bar" style="margin:0"><div class="chips" aria-label="Group by">${[['day','Day'],['week','Week'],['month','Month']].map(([k, n]) => `<button data-group="${k}" class="${G === k ? 'on' : ''}">${n}</button>`).join('')}</div>
       <div class="chips" aria-label="Chart">${Object.entries(metrics).map(([k, [n]]) => `<button data-metric="${k}" class="${S.metric === k ? 'on' : ''}">${n}</button>`).join('')}</div></div></div>
       ${periods.length ? barChart(periods.map(p => ({ label: pShort(p.k), title: pLabel(p.k), v: metrics[S.metric][1](p), dim: S.metric === 'profit' && p.missing > 0 })), S.metric === 'boxes' ? n => fmtN(n) : (n, s) => money(n, s)) : ''}
-      ${periods.length ? `<div class="scroll" style="margin-top:12px"><table><thead><tr><th>${pName}</th><th>Sales</th>${S.cfg.products.map(p => `<th>${esc(p.name)}</th>`).join('')}<th>Helmets</th><th>Costs</th><th>Profit</th><th>Margin</th><th>Per helmet</th></tr></thead><tbody>
-      ${periods.slice().reverse().map(p => `<tr><td>${esc(pLabel(p.k))}${p.missing ? `<span class="tag">${G === 'day' ? 'not logged' : `${p.missing} day${p.missing > 1 ? 's' : ''} not logged`}</span>` : ''}</td><td>${money(p.sales)}</td>${S.cfg.products.map(pr => `<td>${p.byProd[pr.name] ? fmtN(p.byProd[pr.name]) : ''}</td>`).join('')}<td>${p.boxes ? fmtN(p.boxes) : ''}</td><td>${money(p.costs)}</td><td class="${p.profit < 0 ? 'neg' : 'pos'}">${money(p.profit)}</td><td>${pct(p.sales ? p.profit / p.sales : 0)}</td><td>${p.boxes ? money(p.profit / p.boxes) : ''}</td></tr>`).join('')}
+      ${periods.length ? `<div class="scroll" style="margin-top:12px"><table><thead><tr><th>${pName}</th><th>Sales</th>${S.cfg.products.map(p => `<th>${esc(p.name)}</th>`).join('')}<th>Helmets</th><th>Stream costs</th><th>Overhead</th><th>Net profit</th><th>Margin</th><th>Per helmet</th></tr></thead><tbody>
+      ${periods.slice().reverse().map(p => `<tr><td>${esc(pLabel(p.k))}${p.missing ? `<span class="tag">${G === 'day' ? 'not logged' : `${p.missing} day${p.missing > 1 ? 's' : ''} not logged`}</span>` : ''}</td><td>${money(p.sales)}</td>${S.cfg.products.map(pr => `<td>${p.byProd[pr.name] ? fmtN(p.byProd[pr.name]) : ''}</td>`).join('')}<td>${p.boxes ? fmtN(p.boxes) : ''}</td><td>${money(p.costs)}</td><td>${p.overhead ? money(p.overhead) : ''}</td><td class="${p.profit < 0 ? 'neg' : 'pos'}">${money(p.profit)}</td><td>${pct(p.sales ? p.profit / p.sales : 0)}</td><td>${p.boxes ? money(p.profit / p.boxes) : ''}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="empty">No days in this range yet.</div>`}
     </section>`;
   bindRange(v);
@@ -365,6 +422,73 @@ function renderLog(){
   });
 }
 
+/* ---------- Expenses: overhead ledger ---------- */
+function renderExpenses(){
+  const v = $('#view'), t = todayK(), e = S.expEdit ? S.expenses.find(x => x.id === S.expEdit) : null;
+  const cats = [...new Set([...EXP_CATS, ...S.expenses.map(x => x.Category).filter(Boolean)])];
+  const active = S.expenses.filter(expActive), perMonth = active.reduce((a, x) => a + expPerMonth(x), 0);
+  const oh = overheadByDay(), m0 = t.slice(0, 8) + '01';
+  const monthBy = {}; let monthTot = 0;
+  Object.entries(oh).forEach(([k, o]) => { if (k >= m0 && k <= t){ monthTot += o.total; Object.entries(o.by).forEach(([c, n]) => monthBy[c] = (monthBy[c] || 0) + n); } });
+  const list = S.expenses.slice().sort((a, b) => expDate(b).localeCompare(expDate(a)));
+  const rep = e ? expRep(e) : 'One time';
+  const val = k => esc(e?.[k] ?? '');
+
+  v.innerHTML = `
+    ${S.expMissing ? `<div class="banner" style="margin-top:14px">Create an <b>Expenses</b> table in Airtable first (fields: Item, Date, Category, Amount, Repeats, End Date, Notes). Until then nothing here can be saved.</div>` : ''}
+    <div class="stats">
+      <div><div class="k">Fixed overhead per month</div><div class="v">${money(perMonth, true)}</div></div>
+      <div><div class="k">Per day</div><div class="v">${money(perMonth * 12 / 365)}</div></div>
+      <div><div class="k">Overhead this month so far</div><div class="v">${money(monthTot, true)}</div></div>
+      <div><div class="k">Biggest this month</div><div class="v" style="font-size:20px">${Object.keys(monthBy).length ? esc(Object.entries(monthBy).sort((a, b) => b[1] - a[1])[0][0]) : '—'}</div></div>
+    </div>
+    <section><div class="head"><div><h2>${e ? 'Edit expense' : 'Add an expense'}</h2><p class="hint">Anything not tied to a single break: payroll, rent, software, supplies, ads, giveaways. Box cost, shipping and TikTok fees are already counted from Log a day, so don't add them here.</p></div></div>
+      <div class="form" id="xForm">
+        <label class="wide">What it is<input type="text" id="xItem" value="${val('Item')}" placeholder="e.g. Sam & Kris payroll"></label>
+        <label>Amount<input type="number" step="0.01" min="0" id="xAmt" value="${val('Amount')}" placeholder="0.00"></label>
+        <label>Category<input type="text" id="xCat" list="xCats" value="${val('Category')}" placeholder="Payroll"><datalist id="xCats">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
+        <label>Repeats<select class="inp" id="xRep">${REPEATS.map(r => `<option ${r === rep ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+        <label><span id="xDateL">${rep === 'One time' ? 'Date paid' : 'Starts'}</span><input type="date" id="xDate" value="${e ? esc(expDate(e)) : t}"></label>
+        <label id="xEndL" ${rep === 'One time' ? 'hidden' : ''}>Ends (optional)<input type="date" id="xEnd" value="${e ? esc(expDate(e, 'End Date')) : ''}"></label>
+        <label class="wide">Notes<input type="text" id="xNotes" value="${val('Notes')}"></label>
+      </div>
+      <p class="hint" id="xHint" style="margin-top:10px"></p>
+      <div class="bar" style="margin-bottom:0"><button class="btn gold" id="xSave">${e ? 'Save changes' : 'Add expense'}</button>${e ? '<button class="btn" id="xCancel">Cancel</button><span style="flex:1"></span><button class="btn danger" id="xDel">Delete</button>' : ''}</div>
+    </section>
+    <section><h2>All expenses</h2><p class="hint">Click one to edit it. You can also edit the Expenses table straight in Airtable.</p>
+      ${list.length ? `<div class="scroll"><table><thead><tr><th>Item</th><th>Category</th><th>Amount</th><th>Repeats</th><th>From</th><th>To</th><th>Per month</th></tr></thead><tbody>
+      ${list.map(x => { const r = expRep(x); return `<tr data-id="${esc(x.id)}" style="cursor:pointer" class="${x.id === S.expEdit ? 'editing' : ''}"><td>${esc(x.Item || '(no name)')}${r !== 'One time' && !expActive(x) ? '<span class="tag">ended</span>' : ''}</td><td>${esc(x.Category || 'Other')}</td><td>${money(expAmt(x))}</td><td>${r}</td><td>${expDate(x) ? esc(dayLabel(expDate(x))) : ''}</td><td>${r === 'One time' ? '' : expDate(x, 'End Date') ? esc(dayLabel(expDate(x, 'End Date'))) : 'ongoing'}</td><td>${r === 'One time' ? '' : money(expPerMonth(x))}</td></tr>`; }).join('')}
+      </tbody></table></div>` : `<div class="empty">No expenses yet. Start with the ones that repeat, like payroll and rent.</div>`}
+    </section>`;
+
+  const hint = () => {
+    const r = $('#xRep').value, a = Number($('#xAmt').value) || 0;
+    $('#xEndL').hidden = r === 'One time'; $('#xDateL').textContent = r === 'One time' ? 'Date paid' : 'Starts';
+    $('#xHint').textContent = !a ? '' : r === 'One time' ? `Counts ${money(a)} on that day.` : r === 'Weekly' ? `Counts ${money(a / 7)} a day, about ${money(a * 52 / 12, true)} a month.` : r === 'Every 2 weeks' ? `Counts ${money(a / 14)} a day, about ${money(a * 26 / 12, true)} a month.` : `Counts about ${money(a * 12 / 365)} a day.`;
+  };
+  hint(); $('#xForm').addEventListener('input', hint); $('#xRep').onchange = hint;
+  $$('tr[data-id]', v).forEach(tr => tr.onclick = () => { S.expEdit = tr.dataset.id; renderExpenses(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  $('#xCancel')?.addEventListener('click', () => { S.expEdit = null; renderExpenses(); });
+  $('#xDel')?.addEventListener('click', () => { if (!confirm(`Delete “${e.Item || 'this expense'}”?`)) return; guarded(async () => {
+    await req('expenses', { method: 'DELETE', body: JSON.stringify({ id: e.id }) });
+    S.expenses = S.expenses.filter(x => x.id !== e.id); S.expEdit = null; toast('Expense deleted'); renderExpenses();
+  }); });
+  $('#xSave').onclick = ev => guarded(async () => {
+    const item = $('#xItem').value.trim(), amt = $('#xAmt').value, date = $('#xDate').value, r = $('#xRep').value;
+    if (!item || amt === '' || !date) return toast('Add what it is, the amount and the date', true);
+    const end = r === 'One time' ? '' : $('#xEnd').value;
+    if (end && end < date) return toast('End date is before the start date', true);
+    const fields = { Item: item, Amount: Number(amt), Category: $('#xCat').value.trim() || 'Other', Repeats: r, Date: date, 'End Date': end || null, Notes: $('#xNotes').value.trim() || null };
+    ev.target.disabled = true;
+    try {
+      if (e){ const { record } = await req('expenses', { method: 'PATCH', body: JSON.stringify({ id: e.id, fields }) }); S.expenses = S.expenses.map(x => x.id === e.id ? record : x); toast('Expense updated'); }
+      else { const { record } = await req('expenses', { method: 'POST', body: JSON.stringify({ fields }) }); S.expenses.push(record); toast(`Added ${item}`); }
+      S.expEdit = null; S.expMissing = false;
+    } finally { ev.target.disabled = false; }
+    renderExpenses();
+  });
+}
+
 /* ---------- Setup ---------- */
 async function saveConfig(){ await guarded(() => req('config', { method: 'PUT', body: JSON.stringify(S.cfg) })); }
 function renderSetup(){
@@ -430,8 +554,8 @@ async function pull(from, to, btn){
   if (btn && btn.isConnected){ btn.disabled = false; btn.textContent = btn.id === 'pullR' ? 'Pull these days' : btn.id === 'pullY' ? 'Pull yesterday' : 'Pull from TikTok'; }
 }
 async function loadAll(){
-  const [d, b, c] = await Promise.all([req('days'), req('breaks'), req('config').catch(() => ({}))]);
-  S.days = d.days; S.baseId = d.baseId; S.breaks = b.breaks;
+  const [d, b, c, x] = await Promise.all([req('days'), req('breaks'), req('config').catch(() => ({})), req('expenses').catch(() => ({ expenses: [], missing: true }))]);
+  S.days = d.days; S.baseId = d.baseId; S.breaks = b.breaks; S.expenses = x.expenses || []; S.expMissing = !!x.missing;
   if (c.config) S.cfg = { ...JSON.parse(JSON.stringify(DEFAULT_CONFIG)), ...c.config };
   // Repair products saved without an Airtable column name or price
   S.cfg.products = (S.cfg.products || []).filter(p => p && p.name).map(p => {
@@ -442,7 +566,7 @@ async function loadAll(){
   if (!Array.isArray(S.cfg.breakers) || !S.cfg.breakers.length) S.cfg.breakers = [...DEFAULT_CONFIG.breakers];
   render();
 }
-function render(){ ({ days: renderDays, log: renderLog, setup: renderSetup })[S.tab](); }
+function render(){ ({ days: renderDays, log: renderLog, exp: renderExpenses, setup: renderSetup })[S.tab](); }
 $$('nav button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; $$('nav button').forEach(x => x.setAttribute('aria-selected', x === b)); render(); });
 
 (async () => {
