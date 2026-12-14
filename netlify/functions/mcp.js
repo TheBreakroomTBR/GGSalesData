@@ -207,13 +207,14 @@ const TOOLS = [
   },
   {
     name: 'pl_days',
-    description: "The P&L tracker's own data from Airtable: each day's GMV, item sales, orders, shipping, fees, plus every breaker row (Sam, Kris) with Gridiron Grail / Pup Lids boxes and box cost. Dates YYYY-MM-DD; default last 30 days.",
+    description: "The P&L tracker's own data from Airtable: each day's GMV, item sales, orders, shipping, fees, plus every breaker row (Sam, Kris) with Gridiron Grail / Pup Lids boxes and box cost, plus the Expenses ledger (overhead like payroll, rent, software; Repeats = One time / Weekly / Every 2 weeks / Monthly, recurring ones are spread evenly per day from Date to End Date or today). Dates YYYY-MM-DD; default last 30 days.",
     inputSchema: { type: 'object', properties: { start_date: { type: 'string' }, end_date: { type: 'string' } } },
     run: async (a) => {
       const to = ymdOk(a.end_date) ? a.end_date : today(), from = ymdOk(a.start_date) ? a.start_date : addDays(to, -29);
       const inR = r => r.Date >= from && r.Date <= to;
-      const [days, breaks, cfg] = await Promise.all([listAll(DAYS), listAll(BREAKS).catch(() => []), getKV('daily_config')]);
+      const [days, breaks, cfg, expenses] = await Promise.all([listAll(DAYS), listAll(BREAKS).catch(() => []), getKV('daily_config'), listAll(process.env.AIRTABLE_EXPENSES_TABLE || 'Expenses').catch(() => [])]);
       return { from, to, settings: cfg?.value || null,
+        expenses: expenses.map(r => r.fields).filter(e => e.Date && (String(e.Date) <= to) && (/week|month/i.test(e.Repeats || '') ? !(e['End Date'] && String(e['End Date']) < from) : String(e.Date) >= from)),
         days: days.map(r => r.fields).filter(inR).sort((x, y) => x.Date.localeCompare(y.Date)),
         breaks: breaks.map(r => r.fields).filter(inR).sort((x, y) => x.Date.localeCompare(y.Date)) };
     }
