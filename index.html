@@ -88,7 +88,25 @@ table.flow td:nth-child(4){width:30%}
 table.flow tr.total td{font-weight:600;color:var(--text);border-top:2px solid var(--line)}
 table.flow tr.grp td{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em;padding-top:14px}
 select.inp{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;color:var(--text)}
-@media (max-width:480px){nav{width:100%;justify-content:space-between}nav button{padding:7px 10px;font-size:15px}}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.cal-h{font-size:12px;color:var(--muted);text-align:center;padding-bottom:2px}
+.cal-cell{min-height:84px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:8px;display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;cursor:pointer;color:var(--text);font:inherit;min-width:0}
+.cal-cell.empty{border:0;background:none;cursor:default}
+.cal-cell:disabled{cursor:default;opacity:.45}
+.cal-cell.win{background:rgba(70,190,110,.14);border-color:rgba(70,190,110,.55)}
+.cal-cell.loss{background:rgba(255,122,107,.13);border-color:rgba(255,122,107,.55)}
+.cal-cell.off{background:transparent;border-style:dashed}
+.cal-cell.today{outline:2px solid var(--gold);outline-offset:1px}
+.cal-cell:not(:disabled):not(.empty):hover{border-color:var(--muted)}
+.cal-d{font-size:12px;color:var(--muted)}
+.cal-num{white-space:nowrap;font-family:var(--cond);font-weight:700;font-size:20px;font-variant-numeric:tabular-nums;line-height:1.1}
+.cal-cell.win .cal-num,.green{color:#5fd48a}.cal-cell.loss .cal-num{color:var(--loss)}
+.cal-off{font-size:12px;color:var(--muted)}
+.cal-note{font-size:11px;color:var(--muted)}
+.cal-num .short{display:none}
+.cal-title{font-family:var(--cond);font-weight:700;font-size:24px;margin:0 6px;min-width:150px;text-align:center}
+@media (max-width:640px){.cal{gap:3px}.cal-cell{min-height:58px;padding:5px 4px;border-radius:7px}.cal-num{font-size:13px}.cal-num .full{display:none}.cal-num .short{display:inline}.cal-note{display:none}.cal-title{font-size:20px;min-width:0}}
+@media (max-width:480px){nav{width:100%;justify-content:space-between}nav{gap:0}nav button{padding:7px 5px;font-size:13px;white-space:nowrap}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -96,7 +114,7 @@ select.inp{background:var(--bg);border:1px solid var(--line);border-radius:8px;p
 <div class="wrap">
   <header>
     <div><h1>Helmet Live</h1><div class="sub">Daily profit &amp; loss</div></div>
-    <nav role="tablist"><button data-tab="days" aria-selected="true">Dashboard</button><button data-tab="log" aria-selected="false">Log a day</button><button data-tab="exp" aria-selected="false">Expenses</button><button data-tab="setup" aria-selected="false">Setup</button></nav>
+    <nav role="tablist"><button data-tab="days" aria-selected="true">Dashboard</button><button data-tab="log" aria-selected="false">Log a day</button><button data-tab="cal" aria-selected="false">Calendar</button><button data-tab="exp" aria-selected="false">Expenses</button><button data-tab="setup" aria-selected="false">Setup</button></nav>
   </header>
   <main id="view"></main>
 </div>
@@ -114,7 +132,7 @@ const DEFAULT_CONFIG = {
 };
 const DAY_NON_COST = ['Date', 'Sales', 'GMV', 'Orders', 'Breaks', 'Helmets', 'Profit', 'Margin', 'Fees', 'id'];
 const COLORS = ['#c9b800', '#9b7bff', '#5fd1c1', '#ff9f6b', '#e57bd8', '#7bb6ff'];
-const S = { days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
+const S = { calMonth: null, days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
   metric: 'profit', group: localStorage.getItem('pl_group') || 'day', tiktok: null, entryDate: null,
   notCost: JSON.parse(localStorage.getItem('pl_not_cost') || '[]') };
 
@@ -171,17 +189,28 @@ const expDate = (e, k = 'Date') => String(e[k] || '').slice(0, 10);
 const daysInMonth = k => new Date(+k.slice(0, 4), +k.slice(5, 7), 0).getDate();
 const expActive = e => expRep(e) !== 'One time' && (!expDate(e, 'End Date') || expDate(e, 'End Date') >= todayK());
 const expPerMonth = e => ({ Weekly: expAmt(e) * 52 / 12, 'Every 2 weeks': expAmt(e) * 26 / 12 })[expRep(e)] ?? expAmt(e);
-// One-time expenses land on their date. Weekly and monthly ones are spread evenly over each day,
-// from their start date to their end date (or today), so any day, week or month gets its fair share.
+// Live days: Monday to Friday, unless the day is marked No Live.
+const dowOf = k => new Date(k + 'T12:00:00').getDay();
+const noLiveSet = () => new Set(S.days.filter(d => d['No Live'] === true && d.Date).map(d => d.Date));
+const isLiveDay = (k, off = noLiveSet()) => { const w = dowOf(k); return w >= 1 && w <= 5 && !off.has(k); };
+const isNoLive = k => S.days.some(d => d.Date === k && d['No Live'] === true);
+const monthEnd = k => `${k.slice(0, 8)}${pad(daysInMonth(k))}`;
+// One-time expenses land on their date. Weekly, every-2-weeks and monthly ones are split evenly across the
+// live days (Mon-Fri, minus No Live days) of each week or month, so weekends and days off carry no overhead.
 function overheadByDay(){
-  const out = {}, t = todayK();
+  const out = {}, t = todayK(), off = noLiveSet(), cache = {};
   const add = (k, cat, amt) => { const o = (out[k] ||= { total: 0, by: {} }); o.total += amt; o.by[cat] = (o.by[cat] || 0) + amt; };
+  const liveIn = (a, b) => cache[a + b] ??= (() => { let n = 0; for (let k = a; k <= b; k = shift(k, 1)) if (isLiveDay(k, off)) n++; return n; })();
   S.expenses.forEach(e => {
     const start = expDate(e), amt = expAmt(e), cat = e.Category || 'Other', rep = expRep(e);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !amt) return;
     if (rep === 'One time') return add(start, cat, amt);
     const end = [expDate(e, 'End Date') || t, t].sort()[0];
-    for (let k = start, n = 0; k <= end && n < 3700; k = shift(k, 1), n++) add(k, cat, rep === 'Weekly' ? amt / 7 : rep === 'Every 2 weeks' ? amt / 14 : amt / daysInMonth(k));
+    for (let k = start, n = 0; k <= end && n < 3700; k = shift(k, 1), n++){
+      if (!isLiveDay(k, off)) continue;
+      const [a, b, per] = rep === 'Monthly' ? [k.slice(0, 8) + '01', monthEnd(k), amt] : [weekStart(k), shift(weekStart(k), 6), rep === 'Weekly' ? amt : amt / 2];
+      const n2 = liveIn(a, b); if (n2) add(k, cat, per / n2);
+    }
   });
   return out;
 }
@@ -288,7 +317,7 @@ function flowTable(t){
   if (!t.sales && !t.expenses) return '';
   const row = (name, n, cls = '') => `<tr class="${cls}"><td>${esc(name)}</td><td>${money(n)}</td><td>${t.sales ? pct(n / t.sales) : ''}</td><td><div class="meter"><i style="width:${t.sales ? Math.min(100, Math.abs(n) / t.sales * 100) : 0}%"></i></div></td></tr>`;
   const ohCats = Object.entries(t.overheadBy).filter(([, n]) => n > 0.005).sort((a, b) => b[1] - a[1]);
-  return `<section><h2>Where the money went</h2><p class="hint">Every expense in this range, as a share of GMV. Repeating overhead is spread evenly across the days it covers.</p>
+  return `<section><h2>Where the money went</h2><p class="hint">Every expense in this range, as a share of GMV. Repeating overhead is split across live weekdays only (Mon–Fri, minus No Live days).</p>
     <div class="scroll"><table class="flow"><thead><tr><th>Item</th><th>Amount</th><th>% of GMV</th><th></th></tr></thead><tbody>
     <tr class="total"><td>GMV</td><td>${money(t.sales)}</td><td>${t.sales ? '100.0%' : ''}</td><td></td></tr>
     <tr class="grp"><td colspan="4">Stream costs</td></tr>
@@ -362,6 +391,70 @@ function renderDays(){
   $('#pullY', v)?.addEventListener('click', e => pull(null, null, e.target));
 }
 
+function noLiveBtn(date, id){
+  const w = dowOf(date); if (w === 0 || w === 6) return `<span class="tag">Weekend, no live</span>`;
+  return isNoLive(date) ? `<button class="btn" id="${id}" style="padding:4px 10px;font-size:13px">No live this day · Undo</button>` : `<button class="btn" id="${id}" style="padding:4px 10px;font-size:13px">No live this day</button>`;
+}
+function bindNoLive(id, date, after){
+  const b = $('#' + id); if (!b) return;
+  b.onclick = () => guarded(async () => {
+    const on = !isNoLive(date); b.disabled = true;
+    await req('days', { method: 'POST', body: JSON.stringify({ date, fields: { 'No Live': on } }) });
+    const d = S.days.find(x => x.Date === date) || (S.days.push({ Date: date }), S.days[S.days.length - 1]);
+    if (on) d['No Live'] = true; else delete d['No Live'];
+    toast(on ? `${dayLabel(date, true)} marked no live. Overhead moves to the other weekdays.` : `${dayLabel(date, true)} counts as a live day again`);
+    after();
+  });
+}
+
+/* ---------- Calendar: net profit for every day ---------- */
+function renderCal(){
+  const v = $('#view'), t = todayK(), m = S.calMonth || t.slice(0, 7);
+  const first = m + '-01', last = monthEnd(first), byDate = Object.fromEntries(buildDays().map(d => [d.date, d]));
+  const cells = [], lead = (dowOf(first) + 6) % 7;
+  for (let i = 0; i < lead; i++) cells.push(null);
+  for (let k = first; k <= last; k = shift(k, 1)) cells.push(k);
+  while (cells.length % 7) cells.push(null);
+  const short = n => { const a = Math.abs(n), sg = n < 0 ? '−' : ''; return a >= 1000 ? `${sg}$${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}k` : `${sg}$${Math.round(a)}`; };
+  let net = 0, up = 0, down = 0, live = 0, best = null, worst = null;
+  const state = k => {
+    const d = byDate[k], active = d && (d.sales || d.rows.length);
+    if (k > t) return { cls: 'future' };
+    if (!active && !isLiveDay(k)) return { cls: 'off' };
+    if (!active && k === t){ net += d ? d.profit : 0; return { cls: 'pending' }; }
+    const p = d ? d.profit : 0; net += p; live++; p >= 0 ? up++ : down++;
+    if (!best || p > best.p) best = { k, p }; if (!worst || p < worst.p) worst = { k, p };
+    return { cls: p >= 0 ? 'win' : 'loss', p, note: !active ? 'no sales' : '' };
+  };
+  const body = cells.map(k => {
+    if (!k) return '<div class="cal-cell empty" aria-hidden="true"></div>';
+    const s = state(k), n = +k.slice(8);
+    const inner = s.cls === 'off' ? '<span class="cal-off">Off</span>' : s.cls === 'future' ? '' : s.cls === 'pending' ? '<span class="cal-off">Live today</span>'
+      : `<span class="cal-num"><span class="full">${money(s.p, true)}</span><span class="short">${short(s.p)}</span></span>${s.note ? `<span class="cal-note">${s.note}</span>` : ''}`;
+    return `<button class="cal-cell ${s.cls}${k === t ? ' today' : ''}" data-day="${k}" ${s.cls === 'future' ? 'disabled' : ''} aria-label="${esc(dayLabel(k, true))}${s.p !== undefined ? ': ' + money(s.p) : s.cls === 'off' ? ': off' : ''}"><span class="cal-d">${n}</span>${inner}</button>`;
+  }).join('');
+  const label = new Date(first + 'T12:00:00').toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const todayWeekday = dowOf(t) >= 1 && dowOf(t) <= 5;
+  v.innerHTML = `
+    <div class="bar"><button class="btn" id="cPrev" aria-label="Previous month">‹</button><h2 class="cal-title">${esc(label)}</h2><button class="btn" id="cNext" aria-label="Next month">›</button>
+      ${m !== t.slice(0, 7) ? '<button class="btn" id="cNow">This month</button>' : ''}<span style="flex:1"></span>
+      ${todayWeekday ? `<button class="btn ${isNoLive(t) ? '' : 'gold'}" id="cOff">${isNoLive(t) ? 'No live today · Undo' : 'No live today'}</button>` : ''}</div>
+    <div class="stats" style="margin-top:0">
+      <div><div class="k">Net profit</div><div class="v ${net < 0 ? 'neg' : 'green'}">${money(net, true)}</div></div>
+      <div><div class="k">Live days</div><div class="v">${live}</div></div>
+      <div><div class="k">Green / red days</div><div class="v"><span class="green">${up}</span> / <span class="neg">${down}</span></div></div>
+      <div><div class="k">Best day</div><div class="v green" style="font-size:20px">${best ? `${money(best.p, true)} <span class="hint">${esc(dayLabel(best.k))}</span>` : '—'}</div></div>
+      <div><div class="k">Worst day</div><div class="v neg" style="font-size:20px">${worst ? `${money(worst.p, true)} <span class="hint">${esc(dayLabel(worst.k))}</span>` : '—'}</div></div>
+    </div>
+    <section><div class="cal">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d => `<div class="cal-h">${d}</div>`).join('')}${body}</div>
+      <p class="hint" style="margin:12px 0 0">Net profit after boxes, fees, shipping and that day's share of overhead. Click a day to open it on Log a day, where you can also mark it no live.</p></section>`;
+  $('#cPrev').onclick = () => { const d = new Date(first + 'T12:00:00'); d.setMonth(d.getMonth() - 1); S.calMonth = ymd(d).slice(0, 7); renderCal(); };
+  $('#cNext').onclick = () => { const d = new Date(first + 'T12:00:00'); d.setMonth(d.getMonth() + 1); S.calMonth = ymd(d).slice(0, 7); renderCal(); };
+  $('#cNow')?.addEventListener('click', () => { S.calMonth = null; renderCal(); });
+  bindNoLive('cOff', t, renderCal);
+  $$('.cal-cell[data-day]', v).forEach(c => c.onclick = () => { S.entryDate = c.dataset.day; S.tab = 'log'; $$('nav button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === 'log')); render(); window.scrollTo({ top: 0 }); });
+}
+
 function hitsLine(date, existing){
   if (S.hitsInfo?.error) return `<p class="hint">Hits site: <span class="neg">${esc(S.hitsInfo.error)}</span></p>`;
   const h = S.hits[date];
@@ -388,7 +481,7 @@ function renderLog(){
 
   v.innerHTML = `
     <section style="margin-top:14px"><div class="head"><div><h2>Log a day</h2><p class="hint">Enter the day's shipping, then how many of each helmet each breaker opened. Box cost is worked out from your prices: ${S.cfg.products.map(p => `${esc(p.name)} ${money(p.cost, true)}`).join(', ')}.</p></div>
-      <label class="row" style="color:var(--muted);font-size:13px">Day <input type="date" id="eDate" value="${date}"></label></div>
+      <div class="row"><label class="row" style="color:var(--muted);font-size:13px">Day <input type="date" id="eDate" value="${date}"></label>${noLiveBtn(date, 'eOff')}</div></div>
       <p class="hint">${existing.length ? `Already logged for ${esc(dayLabel(date, true))}. Changes overwrite it.` : `Nothing logged for ${esc(dayLabel(date, true))} yet.`} TikTok GMV that day: <b style="color:var(--text)">${gmvOf(dayRow) !== null ? money(gmvOf(dayRow)) : 'not pulled yet'}</b>${typeof dayRow?.GMV === 'number' && typeof dayRow?.Sales === 'number' ? ` <span>(item sales ${money(dayRow.Sales)})</span>` : ''} ${S.tiktok?.connected ? `<button class="btn" id="ePull" style="padding:3px 10px;font-size:13px;margin-left:6px">${gmvOf(dayRow) !== null ? 'Re-pull' : 'Pull'} from TikTok</button>` : ''}</p>
       ${hitsLine(date, existing)}
       <div class="row" style="margin-bottom:12px">
@@ -428,6 +521,7 @@ function renderLog(){
     });
     totals(); toast('Filled from the hits site. Move any to the right breaker, then Save day.');
   });
+  bindNoLive('eOff', date, renderLog);
   $('#eDate').onchange = e => { S.entryDate = e.target.value; renderLog(); };
   $$('tr[data-day]', v).forEach(tr => tr.onclick = () => { S.entryDate = tr.dataset.day; renderLog(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
   $('#eAdd').onclick = () => { const n = prompt('Breaker name:'); if (!n) return; S.cfg.breakers = [...new Set([...S.cfg.breakers, n.trim()])]; saveConfig(); renderLog(); };
@@ -479,7 +573,7 @@ function renderExpenses(){
     ${S.expMissing ? `<div class="banner" style="margin-top:14px">Create an <b>Expenses</b> table in Airtable first (fields: Item, Date, Category, Amount, Repeats, End Date, Notes). Until then nothing here can be saved.</div>` : ''}
     <div class="stats">
       <div><div class="k">Fixed overhead per month</div><div class="v">${money(perMonth, true)}</div></div>
-      <div><div class="k">Per day</div><div class="v">${money(perMonth * 12 / 365)}</div></div>
+      <div><div class="k">Per live day (Mon–Fri)</div><div class="v">${money(perMonth * 12 / 261)}</div></div>
       <div><div class="k">Overhead this month so far</div><div class="v">${money(monthTot, true)}</div></div>
       <div><div class="k">Biggest this month</div><div class="v" style="font-size:20px">${Object.keys(monthBy).length ? esc(Object.entries(monthBy).sort((a, b) => b[1] - a[1])[0][0]) : '—'}</div></div>
     </div>
@@ -505,7 +599,7 @@ function renderExpenses(){
   const hint = () => {
     const r = $('#xRep').value, a = Number($('#xAmt').value) || 0;
     $('#xEndL').hidden = r === 'One time'; $('#xDateL').textContent = r === 'One time' ? 'Date paid' : 'Starts';
-    $('#xHint').textContent = !a ? '' : r === 'One time' ? `Counts ${money(a)} on that day.` : r === 'Weekly' ? `Counts ${money(a / 7)} a day, about ${money(a * 52 / 12, true)} a month.` : r === 'Every 2 weeks' ? `Counts ${money(a / 14)} a day, about ${money(a * 26 / 12, true)} a month.` : `Counts about ${money(a * 12 / 365)} a day.`;
+    $('#xHint').textContent = !a ? '' : r === 'One time' ? `Counts ${money(a)} on that day.` : r === 'Weekly' ? `Counts ${money(a / 5)} per live day (Mon–Fri), about ${money(a * 52 / 12, true)} a month.` : r === 'Every 2 weeks' ? `Counts ${money(a / 10)} per live day (Mon–Fri), about ${money(a * 26 / 12, true)} a month.` : `Counts about ${money(a * 12 / 261)} per live day (Mon–Fri), split over that month's weekdays.`;
   };
   hint(); $('#xForm').addEventListener('input', hint); $('#xRep').onchange = hint;
   $$('tr[data-id]', v).forEach(tr => tr.onclick = () => { S.expEdit = tr.dataset.id; renderExpenses(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
@@ -613,7 +707,7 @@ async function loadAll(){
   if (!Array.isArray(S.cfg.breakers) || !S.cfg.breakers.length) S.cfg.breakers = [...DEFAULT_CONFIG.breakers];
   render();
 }
-function render(){ ({ days: renderDays, log: renderLog, exp: renderExpenses, setup: renderSetup })[S.tab](); }
+function render(){ ({ days: renderDays, log: renderLog, cal: renderCal, exp: renderExpenses, setup: renderSetup })[S.tab](); }
 $$('nav button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; $$('nav button').forEach(x => x.setAttribute('aria-selected', x === b)); render(); });
 
 (async () => {
