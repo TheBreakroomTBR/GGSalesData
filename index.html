@@ -114,7 +114,7 @@ const DEFAULT_CONFIG = {
 };
 const DAY_NON_COST = ['Date', 'Sales', 'GMV', 'Orders', 'Breaks', 'Helmets', 'Profit', 'Margin', 'Fees', 'id'];
 const COLORS = ['#c9b800', '#9b7bff', '#5fd1c1', '#ff9f6b', '#e57bd8', '#7bb6ff'];
-const S = { days: [], breaks: [], expenses: [], expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
+const S = { days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
   metric: 'profit', group: localStorage.getItem('pl_group') || 'day', tiktok: null, entryDate: null,
   notCost: JSON.parse(localStorage.getItem('pl_not_cost') || '[]') };
 
@@ -186,6 +186,23 @@ function overheadByDay(){
   return out;
 }
 
+/* ---------- Helmet hits site: every hit logged = one box opened ---------- */
+const hitsDefault = () => S.cfg.products.find(p => p.name === S.cfg.hitsProduct) || S.cfg.products[0];
+function hitsProduct(label){
+  const l = String(label || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!l) return hitsDefault();
+  return S.cfg.products.find(p => { const n = p.name.toLowerCase().replace(/[^a-z0-9]/g, ''); return l.includes(n) || n.includes(l) || l.includes(n.slice(0, 3)); }) || hitsDefault();
+}
+// The hits for one day as breaker rows shaped like the Breaks table (not saved, just counted)
+function hitsRows(date){
+  const h = S.hits[date]; if (!h) return [];
+  return Object.entries(h.cells).map(([br, prods]) => {
+    const row = { Date: date, Breaker: br || undefined, auto: true };
+    Object.entries(prods).forEach(([label, n]) => { const p = hitsProduct(label); row[p.field] = (row[p.field] || 0) + n; });
+    return row;
+  });
+}
+
 /* ---------- Build each day: TikTok sales + your breaker rows ---------- */
 function buildDays(){
   const map = {}, dCols = dayCostCols(), oh = overheadByDay();
@@ -193,6 +210,8 @@ function buildDays(){
   Object.keys(oh).forEach(get);
   S.days.forEach(d => d.Date && (get(d.Date).row = d));
   S.breaks.forEach(b => b.Date && get(b.Date).rows.push(b));
+  // Days with nothing logged by hand use the hits site's count automatically
+  Object.keys(S.hits).forEach(k => { const x = get(k); if (!x.rows.length){ x.rows = hitsRows(k); x.auto = x.rows.length > 0; } });
   return Object.values(map).map(x => {
     const rs = x.rows;
     const sales = gmvOf(x.row) ?? rs.reduce((a, b) => a + num(b.Sales), 0);
@@ -215,7 +234,7 @@ function buildDays(){
       const s = (typeof b.Sales === 'number' ? b.Sales : 0) + share;
       return { b, sales: s, costs: rowCost(b) + (sales ? dayCost * s / sales : dayCost / rs.length), helmets: boxesOf(b), boxes: boxesOf(b) };
     });
-    return { date: x.date, row: x.row, rows: rs, alloc, sales, costs, profit, helmets, boxes, byProd, orders: num(x.row?.Orders), hasCosts: rs.length > 0 || typeof x.row?.Profit === 'number', fees, shipping: num(x.row?.Shipping),
+    return { date: x.date, auto: !!x.auto, hitsTotal: S.hits[x.date]?.total || 0, row: x.row, rows: rs, alloc, sales, costs, profit, helmets, boxes, byProd, orders: num(x.row?.Orders), hasCosts: rs.length > 0 || typeof x.row?.Profit === 'number', fees, shipping: num(x.row?.Shipping),
       overhead, overheadBy, expenses: costs + overhead, split: { boxes: boxCostT, fees, shipping: shipT, other: otherT } };
   }).sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -298,7 +317,7 @@ function renderDays(){
 
   const G = S.group, pkey = d => G === 'day' ? d.date : G === 'week' ? weekStart(d.date) : d.date.slice(0, 7);
   const grp = {}; days.forEach(d => (grp[pkey(d)] ||= []).push(d));
-  const periods = Object.entries(grp).sort((x, y) => x[0].localeCompare(y[0])).map(([k, ds]) => ({ k, ...sum(ds), missing: ds.filter(d => d.sales && !d.hasCosts).length }));
+  const periods = Object.entries(grp).sort((x, y) => x[0].localeCompare(y[0])).map(([k, ds]) => ({ k, ...sum(ds), missing: ds.filter(d => d.sales && !d.hasCosts).length, auto: ds.filter(d => d.auto).length }));
   const monthName = (k, long) => new Date(k + '-01T12:00:00').toLocaleDateString(undefined, long ? { month: 'long', year: 'numeric' } : { month: 'short', year: '2-digit' });
   const pLabel = k => G === 'day' ? dayLabel(k, true) : G === 'week' ? `Week of ${dayLabel(k)}` : monthName(k, true);
   const pShort = k => G === 'month' ? monthName(k) : dayLabel(k);
@@ -329,18 +348,29 @@ function renderDays(){
       ${perList.map(([k, p]) => `<tr><td><span class="who" style="background:${colorOf(k)}"></span>${esc(k)}</td>${S.cfg.products.map(pr => `<td>${p.byProd[pr.name] ? fmtN(p.byProd[pr.name]) : ''}</td>`).join('')}<td>${p.boxes ? fmtN(p.boxes) : ''}</td><td>${money(p.sales)}</td><td class="${p.sales - p.costs < 0 ? 'neg' : 'pos'}">${money(p.sales - p.costs)}</td><td>${p.boxes ? money((p.sales - p.costs) / p.boxes) : ''}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="empty">Nothing logged in this range.</div>`}</section>
 
-    <section><div class="head"><div><h2>By ${pName.toLowerCase()}</h2><p class="hint">${G === 'week' ? 'Monday to Sunday. ' : ''}Grey bars still have days with nothing logged.</p></div>
+    <section><div class="head"><div><h2>By ${pName.toLowerCase()}</h2><p class="hint">${G === 'week' ? 'Monday to Sunday. ' : ''}Grey bars still have days with nothing logged. Days you didn't log by hand use the hits site's helmet count.</p></div>
       <div class="bar" style="margin:0"><div class="chips" aria-label="Group by">${[['day','Day'],['week','Week'],['month','Month']].map(([k, n]) => `<button data-group="${k}" class="${G === k ? 'on' : ''}">${n}</button>`).join('')}</div>
       <div class="chips" aria-label="Chart">${Object.entries(metrics).map(([k, [n]]) => `<button data-metric="${k}" class="${S.metric === k ? 'on' : ''}">${n}</button>`).join('')}</div></div></div>
       ${periods.length ? barChart(periods.map(p => ({ label: pShort(p.k), title: pLabel(p.k), v: metrics[S.metric][1](p), dim: S.metric === 'profit' && p.missing > 0 })), S.metric === 'boxes' ? n => fmtN(n) : (n, s) => money(n, s)) : ''}
       ${periods.length ? `<div class="scroll" style="margin-top:12px"><table><thead><tr><th>${pName}</th><th>Sales</th>${S.cfg.products.map(p => `<th>${esc(p.name)}</th>`).join('')}<th>Helmets</th><th>Stream costs</th><th>Overhead</th><th>Net profit</th><th>Margin</th><th>Per helmet</th></tr></thead><tbody>
-      ${periods.slice().reverse().map(p => `<tr><td>${esc(pLabel(p.k))}${p.missing ? `<span class="tag">${G === 'day' ? 'not logged' : `${p.missing} day${p.missing > 1 ? 's' : ''} not logged`}</span>` : ''}</td><td>${money(p.sales)}</td>${S.cfg.products.map(pr => `<td>${p.byProd[pr.name] ? fmtN(p.byProd[pr.name]) : ''}</td>`).join('')}<td>${p.boxes ? fmtN(p.boxes) : ''}</td><td>${money(p.costs)}</td><td>${p.overhead ? money(p.overhead) : ''}</td><td class="${p.profit < 0 ? 'neg' : 'pos'}">${money(p.profit)}</td><td>${pct(p.sales ? p.profit / p.sales : 0)}</td><td>${p.boxes ? money(p.profit / p.boxes) : ''}</td></tr>`).join('')}
+      ${periods.slice().reverse().map(p => `<tr><td>${esc(pLabel(p.k))}${p.auto ? `<span class="tag">${G === 'day' ? 'from hits site' : `${p.auto} from hits site`}</span>` : ''}${p.missing ? `<span class="tag">${G === 'day' ? 'not logged' : `${p.missing} day${p.missing > 1 ? 's' : ''} not logged`}</span>` : ''}</td><td>${money(p.sales)}</td>${S.cfg.products.map(pr => `<td>${p.byProd[pr.name] ? fmtN(p.byProd[pr.name]) : ''}</td>`).join('')}<td>${p.boxes ? fmtN(p.boxes) : ''}</td><td>${money(p.costs)}</td><td>${p.overhead ? money(p.overhead) : ''}</td><td class="${p.profit < 0 ? 'neg' : 'pos'}">${money(p.profit)}</td><td>${pct(p.sales ? p.profit / p.sales : 0)}</td><td>${p.boxes ? money(p.profit / p.boxes) : ''}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="empty">No days in this range yet.</div>`}
     </section>`;
   bindRange(v);
   $$('[data-metric]', v).forEach(b => b.onclick = () => { S.metric = b.dataset.metric; renderDays(); });
   $$('[data-group]', v).forEach(b => b.onclick = () => { S.group = b.dataset.group; localStorage.setItem('pl_group', S.group); renderDays(); });
   $('#pullY', v)?.addEventListener('click', e => pull(null, null, e.target));
+}
+
+function hitsLine(date, existing){
+  if (S.hitsInfo?.error) return `<p class="hint">Hits site: <span class="neg">${esc(S.hitsInfo.error)}</span></p>`;
+  const h = S.hits[date];
+  if (!h) return S.hitsInfo ? `<p class="hint">Hits site: nothing logged for this day yet.</p>` : '';
+  const logged = existing.reduce((a, b) => a + boxesOf(b), 0);
+  const split = hitsRows(date).map(r => `${r.Breaker ? esc(r.Breaker) + ': ' : ''}${S.cfg.products.filter(p => r[p.field]).map(p => `${r[p.field]} ${esc(p.name)}`).join(', ')}`).join(' · ');
+  const note = !existing.length ? 'Counted on the dashboard automatically. Fill the rows below only to split it by breaker.'
+    : logged === h.total ? 'Matches what you logged.' : `<span class="neg">You logged ${fmtN(logged)}.</span>`;
+  return `<p class="hint">Hits site: <b style="color:var(--text)">${h.total} helmet${h.total === 1 ? '' : 's'} opened</b> (${split}). ${note} <button class="btn" id="eHits" style="padding:3px 10px;font-size:13px;margin-left:6px">Fill from hits site</button></p>`;
 }
 
 /* ---------- Log a day: every breaker at once ---------- */
@@ -360,6 +390,7 @@ function renderLog(){
     <section style="margin-top:14px"><div class="head"><div><h2>Log a day</h2><p class="hint">Enter the day's shipping, then how many of each helmet each breaker opened. Box cost is worked out from your prices: ${S.cfg.products.map(p => `${esc(p.name)} ${money(p.cost, true)}`).join(', ')}.</p></div>
       <label class="row" style="color:var(--muted);font-size:13px">Day <input type="date" id="eDate" value="${date}"></label></div>
       <p class="hint">${existing.length ? `Already logged for ${esc(dayLabel(date, true))}. Changes overwrite it.` : `Nothing logged for ${esc(dayLabel(date, true))} yet.`} TikTok GMV that day: <b style="color:var(--text)">${gmvOf(dayRow) !== null ? money(gmvOf(dayRow)) : 'not pulled yet'}</b>${typeof dayRow?.GMV === 'number' && typeof dayRow?.Sales === 'number' ? ` <span>(item sales ${money(dayRow.Sales)})</span>` : ''} ${S.tiktok?.connected ? `<button class="btn" id="ePull" style="padding:3px 10px;font-size:13px;margin-left:6px">${gmvOf(dayRow) !== null ? 'Re-pull' : 'Pull'} from TikTok</button>` : ''}</p>
+      ${hitsLine(date, existing)}
       <div class="row" style="margin-bottom:12px">
         <label>Shipping for the day<input type="number" min="0" step="0.01" id="dShip" value="${typeof dayRow?.Shipping === 'number' ? dayRow.Shipping : ''}" placeholder="0.00"></label>
         <label>Fees for the day<input type="number" min="0" step="0.01" id="dFees" value="${typeof dayRow?.Fees === 'number' ? dayRow.Fees : ''}" placeholder="${dayRow ? money(feeBaseOf(dayRow) * feePct() / 100) + ' auto' : 'auto'}"></label>
@@ -387,6 +418,16 @@ function renderLog(){
   totals();
   table.addEventListener('input', totals);
   $('#ePull')?.addEventListener('click', e => pull(date, date, e.target));
+  $('#eHits')?.addEventListener('click', () => {
+    // Put the hits site's counts into the rows: tagged hits go to their breaker, untagged ones to the first breaker
+    $$('tbody tr', table).forEach(tr => $$('[data-f]', tr).forEach(i => { if (prodFields().includes(i.dataset.f)) i.value = ''; }));
+    const trs = $$('tbody tr', table), first = trs[0];
+    hitsRows(date).forEach(r => {
+      const tr = trs.find(t => r.Breaker && t.dataset.breaker.toLowerCase() === r.Breaker.toLowerCase()) || first;
+      prodFields().forEach(f => { if (r[f]){ const i = $(`[data-f="${CSS.escape(f)}"]`, tr); i.value = (Number(i.value) || 0) + r[f]; } });
+    });
+    totals(); toast('Filled from the hits site. Move any to the right breaker, then Save day.');
+  });
   $('#eDate').onchange = e => { S.entryDate = e.target.value; renderLog(); };
   $$('tr[data-day]', v).forEach(tr => tr.onclick = () => { S.entryDate = tr.dataset.day; renderLog(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
   $('#eAdd').onclick = () => { const n = prompt('Breaker name:'); if (!n) return; S.cfg.breakers = [...new Set([...S.cfg.breakers, n.trim()])]; saveConfig(); renderLog(); };
@@ -500,6 +541,10 @@ function renderSetup(){
       <p class="hint" style="margin-top:10px">Adding a product? Add a number column with the same name plus “Boxes” to the Breaks table in Airtable first.</p>
       <button class="btn" id="addProd">Add product</button>
     </section>
+    <section><h2>Helmet hits site</h2><p class="hint">Every hit logged on the hits site counts as one helmet opened. Days you haven't logged by hand use that count automatically; anything you save on Log a day takes priority.</p>
+      ${S.hitsInfo?.error ? `<p class="hint neg">${esc(S.hitsInfo.error)}</p>` : S.hitsInfo ? `<p class="hint">Connected: ${Object.keys(S.hits).length} days, ${Object.values(S.hits).reduce((a, h) => a + h.total, 0)} helmets.${(() => { const n = Object.values(S.hits).reduce((a, h) => a + Object.values(h.cells[''] || {}).reduce((x, y) => x + y, 0), 0); return n ? ` ${n} have no Hit By yet and show as Unassigned. Set them on the hits site's admin page (filter "No hit by yet", select all, Set hit by).` : ' Every hit has a Hit By.'; })()}</p>` : ''}
+      <div class="row"><label>Hits with no product count as<select class="inp" id="hitsProd">${S.cfg.products.map(p => `<option ${p.name === hitsDefault().name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>
+    </section>
     <section><h2>Fees</h2><p class="hint">Used for any day where you haven't typed fees yourself.</p>
       <div class="row"><label>Default fees %<input type="number" step="0.1" id="feePct" value="${feePct()}"></label>
         <label>Taken from<select id="feeBase" style="background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;color:var(--text)"><option value="gmv" ${S.cfg.feeBase !== 'sales' ? 'selected' : ''}>GMV (includes shipping)</option><option value="sales" ${S.cfg.feeBase === 'sales' ? 'selected' : ''}>Item sales only</option></select></label></div>
@@ -524,6 +569,7 @@ function renderSetup(){
   $$('[data-p]', v).forEach(i => i.onchange = () => { const p = S.cfg.products[+i.dataset.p]; if (i.dataset.k === 'cost') p.cost = Number(i.value) || 0; else p.name = i.value.trim() || p.name; saveConfig(); toast('Saved'); });
   $$('[data-rmp]', v).forEach(b => b.onclick = () => { if (!confirm('Remove this product? Its Airtable column stays.')) return; S.cfg.products.splice(+b.dataset.rmp, 1); saveConfig(); renderSetup(); });
   $('#feePct').onchange = e => { S.cfg.feePct = Number(e.target.value) || 0; saveConfig(); toast(`Fees set to ${S.cfg.feePct}%`); };
+  $('#hitsProd').onchange = e => { S.cfg.hitsProduct = e.target.value; saveConfig(); toast(`Hits with no product count as ${e.target.value}`); };
   $('#feeBase').onchange = e => { S.cfg.feeBase = e.target.value; saveConfig(); toast('Fees updated'); };
   $('#addProd').onclick = () => { const n = prompt('Product name (e.g. Riddell Minis):'); if (!n) return; const c = Number(prompt('Cost per box:', '0')) || 0; S.cfg.products.push({ name: n.trim(), field: `${n.trim()} Boxes`, cost: c }); saveConfig(); renderSetup(); toast(`Add a number column called “${n.trim()} Boxes” in Airtable`); };
   $$('[data-rmb]', v).forEach(b => b.onclick = () => { S.cfg.breakers.splice(+b.dataset.rmb, 1); saveConfig(); renderSetup(); });
@@ -554,8 +600,9 @@ async function pull(from, to, btn){
   if (btn && btn.isConnected){ btn.disabled = false; btn.textContent = btn.id === 'pullR' ? 'Pull these days' : btn.id === 'pullY' ? 'Pull yesterday' : 'Pull from TikTok'; }
 }
 async function loadAll(){
-  const [d, b, c, x] = await Promise.all([req('days'), req('breaks'), req('config').catch(() => ({})), req('expenses').catch(() => ({ expenses: [], missing: true }))]);
+  const [d, b, c, x, h] = await Promise.all([req('days'), req('breaks'), req('config').catch(() => ({})), req('expenses').catch(() => ({ expenses: [], missing: true })), req('hits').catch(e => ({ days: [], error: e.message }))]);
   S.days = d.days; S.baseId = d.baseId; S.breaks = b.breaks; S.expenses = x.expenses || []; S.expMissing = !!x.missing;
+  S.hits = Object.fromEntries((h.days || []).map(k => [k.date, k])); S.hitsInfo = { error: h.error || null, hasBreaker: !!h.hasBreaker };
   if (c.config) S.cfg = { ...JSON.parse(JSON.stringify(DEFAULT_CONFIG)), ...c.config };
   // Repair products saved without an Airtable column name or price
   S.cfg.products = (S.cfg.products || []).filter(p => p && p.name).map(p => {
