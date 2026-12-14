@@ -15,6 +15,7 @@ exports.handler = async (event) => {
       const f = { Date: b.date };
       if (b.sales !== undefined) f.Sales = Number(b.sales);
       for (const k of EDITABLE) if (b.fields && k in b.fields) f[k] = b.fields[k] === null || b.fields[k] === '' ? null : Number(b.fields[k]);
+      if (b.fields && 'No Live' in b.fields) f['No Live'] = !!b.fields['No Live'];
       if (Object.keys(f).length === 1) return json(400, { error: 'Nothing to save' });
       await upsertDays([f]);
       return json(200, { ok: true, fields: f });
