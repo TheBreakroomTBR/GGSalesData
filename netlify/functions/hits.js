@@ -14,21 +14,21 @@ async function fromSite() {
   const r = await fetch(`${SITE}/.netlify/functions/account`, { headers: { accept: 'application/json' } });
   const d = await r.json().catch(() => ({}));
   if (!r.ok || !Array.isArray(d.hits)) throw new Error(`Hits site returned ${r.status}. Check HITS_SITE_URL.`);
-  return d.hits.map(h => ({ date: h.date, hitBy: h.hitBy, product: h.product }));
+  return d.hits.map(h => ({ date: h.date, hitBy: h.hitBy, product: h.product, created: h.created, breakNo: h.breakNo, team: h.team, helmet: h.helmet }));
 }
 
 async function fromAirtable() {
   const out = []; let offset;
   do {
     const q = new URLSearchParams({ pageSize: '100' });
-    ['Break Date', 'Product', 'Hit By'].forEach(f => q.append('fields[]', f));
+    ['Break Date', 'Product', 'Hit By', 'Break #', 'Team', 'Helmet'].forEach(f => q.append('fields[]', f));
     if (offset) q.set('offset', offset);
     const r = await fetch(`https://api.airtable.com/v0/${BASE}/${encodeURIComponent(TABLE)}?${q}`, { headers: { Authorization: `Bearer ${TOKEN()}` } });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(r.status === 403 || r.status === 404
       ? `Can't read the hits site's Airtable (${r.status}). Set HITS_SITE_URL, or give the Airtable token access to the TBR Hits base.`
       : `Hits site Airtable ${r.status}: ${d.error?.message || d.error?.type || 'error'}`);
-    out.push(...d.records.map(x => ({ date: x.fields['Break Date'], hitBy: x.fields['Hit By'], product: x.fields.Product })));
+    out.push(...d.records.map(x => ({ date: x.fields['Break Date'], hitBy: x.fields['Hit By'], product: x.fields.Product, created: x.createdTime, breakNo: x.fields['Break #'], team: x.fields.Team, helmet: x.fields.Helmet })));
     offset = d.offset;
     if (offset) await sleep(210);
   } while (offset);
@@ -49,7 +49,11 @@ exports.handler = async (event) => {
       row[product] = (row[product] || 0) + 1;
       d.total++;
     }
-    return json(200, { days: Object.values(days).sort((a, b) => a.date.localeCompare(b.date)), hasBreaker: true, source: SITE ? 'site' : 'airtable' });
+    // Each hit of the last two days with the time it was logged, to line up sales with each break
+    const since = new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10);
+    const recent = hits.filter(h => String(h.date || '') >= since && h.created)
+      .map(h => ({ date: String(h.date).slice(0, 10), created: h.created, breakNo: h.breakNo ?? null, hitBy: h.hitBy || '', team: h.team || '', helmet: h.helmet || '', product: h.product || '' }));
+    return json(200, { recent, days: Object.values(days).sort((a, b) => a.date.localeCompare(b.date)), hasBreaker: true, source: SITE ? 'site' : 'airtable' });
   } catch (e) {
     return json(200, { days: [], error: e.message });
   }
