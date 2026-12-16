@@ -106,6 +106,27 @@ select.inp{background:var(--bg);border:1px solid var(--line);border-radius:8px;p
 .cal-num .short{display:none}
 .cal-title{font-family:var(--cond);font-weight:700;font-size:24px;margin:0 6px;min-width:150px;text-align:center}
 @media (max-width:640px){.cal{gap:3px}.cal-cell{min-height:58px;padding:5px 4px;border-radius:7px}.cal-num{font-size:13px}.cal-num .full{display:none}.cal-num .short{display:inline}.cal-note{display:none}.cal-title{font-size:20px;min-width:0}}
+section.live{border-color:rgba(95,212,138,.35)}
+.brk-by{display:flex;flex-wrap:wrap;gap:6px 18px;margin:6px 0 8px;font-size:13px;color:var(--muted)}
+.brk-by b{color:var(--text)}
+.brk-scroll{max-height:320px;overflow:auto}
+table.brk td,table.brk th{white-space:nowrap}
+table.brk tr.now td{background:rgba(95,212,138,.08)}
+.live h2{display:flex;align-items:center;gap:8px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--muted);display:inline-block}
+.dot.on{background:#5fd48a;box-shadow:0 0 0 0 rgba(95,212,138,.6);animation:pulse 1.8s infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 8px rgba(95,212,138,0)}100%{box-shadow:0 0 0 0 rgba(95,212,138,0)}}
+.ltiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px;margin-top:10px}
+.ltiles .k{font-size:12px;color:var(--muted)}
+.ltiles .v{font-family:var(--cond);font-weight:700;font-size:24px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ltiles .v.big{font-size:32px}
+.hbars{display:flex;align-items:flex-end;gap:4px;height:70px;margin-top:16px}
+.hb{flex:1;max-width:48px;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:3px}
+.hb i{display:block;width:100%;background:rgba(95,212,138,.55);border-radius:3px 3px 0 0}
+.hb span{font-size:10px;color:var(--muted)}
+@media (max-width:900px){.ltiles{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:480px){.ltiles{grid-template-columns:repeat(2,minmax(0,1fr))}.ltiles .v.big{font-size:28px}}
+@media (prefers-reduced-motion:reduce){.dot.on{animation:none}}
 @media (max-width:480px){nav{width:100%;justify-content:space-between}nav{gap:0}nav button{padding:7px 5px;font-size:13px;white-space:nowrap}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -132,7 +153,7 @@ const DEFAULT_CONFIG = {
 };
 const DAY_NON_COST = ['Date', 'Sales', 'GMV', 'Orders', 'Breaks', 'Helmets', 'Profit', 'Margin', 'Fees', 'id'];
 const COLORS = ['#c9b800', '#9b7bff', '#5fd1c1', '#ff9f6b', '#e57bd8', '#7bb6ff'];
-const S = { calMonth: null, days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
+const S = { recentHits: [], calMonth: null, days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
   metric: 'profit', group: localStorage.getItem('pl_group') || 'day', tiktok: null, entryDate: null,
   notCost: JSON.parse(localStorage.getItem('pl_not_cost') || '[]') };
 
@@ -312,6 +333,94 @@ function bindRange(v){
   $('#rTo', v)?.addEventListener('change', e => { S.to = e.target.value; render(); });
 }
 
+/* ---------- Live today: GMV from today's orders, refreshed every minute ---------- */
+function liveHTML(){
+  const L = S.live; if (!L) return '';
+  if (L.error) return `<p class="hint">Live GMV: <span class="neg">${esc(L.error)}</span></p>`;
+  const d = buildDays().find(x => x.date === L.date), gmv = L.gmv;
+  const helmets = d?.boxes || 0, boxCost = d?.split.boxes || 0, ship = d?.split.shipping || 0, overhead = d?.overhead || 0;
+  const fees = gmv * (Number(S.cfg.feePct) || 0) / 100, profit = gmv - boxCost - fees - ship - overhead;
+  const avgBox = helmets ? boxCost / helmets : (S.cfg.products[0]?.cost || 0), perHelmet = helmets ? gmv / helmets : 0;
+  const ago = s => s < 60 ? `${Math.max(0, Math.round(s))}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.floor(s / 3600)}h ${Math.round(s % 3600 / 60)}m ago`;
+  const lastOrder = L.lastOrderAt ? (Date.now() - Date.parse(L.lastOrderAt)) / 1000 : null;
+  const hot = lastOrder != null && lastOrder < 600;
+  const c = L.compare, diff = c && c.gmvByNow ? (gmv - c.gmvByNow) / c.gmvByNow : null;
+  const hrs = L.hourly.filter(h => h.orders), h0 = hrs.length ? hrs[0].hour : 0, h1 = Math.floor(L.nowMin / 60);
+  const bars = h1 >= h0 ? L.hourly.slice(h0, h1 + 1) : [], mx = Math.max(1, ...bars.map(h => h.gmv));
+  const hl = h => `${h % 12 || 12}${h < 12 ? 'a' : 'p'}`;
+  return `<section class="live">
+    <div class="head"><h2><span class="dot ${hot ? 'on' : ''}" aria-hidden="true"></span>Today, live</h2>
+      <span class="hint" id="liveAgo">Updated ${ago((Date.now() - L.at) / 1000)}${lastOrder != null ? ` · last order ${ago(lastOrder)}` : ' · no orders yet'}</span></div>
+    <div class="ltiles">
+      <div><div class="k">GMV so far</div><div class="v big">${money(gmv, true)}</div><div class="hint">${L.orders} orders</div></div>
+      <div><div class="k">Last hour</div><div class="v">${money(L.lastHourGmv, true)}</div></div>
+      <div><div class="k">Helmets opened</div><div class="v">${fmtN(helmets)}</div><div class="hint">${d?.auto ? 'from hits site' : d?.rows.length ? 'logged' : 'none logged yet'}</div></div>
+      <div><div class="k">GMV per helmet</div><div class="v ${helmets ? (perHelmet >= avgBox ? 'green' : 'neg') : ''}">${helmets ? money(perHelmet) : '—'}</div><div class="hint">box costs ${money(avgBox)}</div></div>
+      <div><div class="k">Profit so far</div><div class="v ${profit < 0 ? 'neg' : 'green'}">${money(profit, true)}</div><div class="hint">after boxes, fees${ship ? ', shipping' : ''}, overhead</div></div>
+      <div><div class="k">Vs last ${c ? esc(new Date(c.date + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long' })) : 'week'}</div><div class="v ${diff == null ? '' : diff >= 0 ? 'green' : 'neg'}">${diff == null ? '—' : `${diff >= 0 ? '+' : '−'}${Math.abs(diff * 100).toFixed(0)}%`}</div><div class="hint">${c ? `${money(c.gmvByNow, true)} by now, ${money(c.gmvTotal, true)} all day` : 'loading'}</div></div>
+    </div>
+    ${breaksHTML(L)}
+    ${bars.length ? `<div class="hbars" role="img" aria-label="GMV by hour today">${bars.map(h => `<div class="hb" title="${hl(h.hour)}: ${money(h.gmv)} · ${h.orders} orders"><i style="height:${Math.max(2, h.gmv / mx * 100)}%"></i><span>${hl(h.hour)}</span></div>`).join('')}</div>` : ''}
+  </section>`;
+}
+// Each helmet logged on the hits site closes a break: sales since the previous helmet belong to it.
+function breaksHTML(L){
+  const ticks = L.ticks || [], fee = (Number(S.cfg.feePct) || 0) / 100;
+  const dayOfMs = ms => ymd(new Date(ms));
+  const all = S.recentHits.filter(h => h.date === L.date);
+  const hits = all.map(h => ({ ...h, t: Date.parse(h.created) })).filter(h => h.t && dayOfMs(h.t) === L.date).sort((a, b) => a.t - b.t);
+  const late = all.length - hits.length;
+  if (!hits.length) return `<div class="brk-wrap"><p class="hint" style="margin:14px 0 0">${all.length ? `${all.length} helmets today were logged after the stream, so sales can't be split by break.` : 'No helmets logged on the hits site yet today. Each one you add closes a break here.'}</p></div>`;
+  const tm = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const win = (from, to) => { let g = 0, o = 0; for (const [ms, v, ok] of ticks) if (ms > from && ms <= to){ g += v; o += ok; } return [g, o]; };
+  const rows = hits.map((h, i) => {
+    const [gmv, orders] = win(i ? hits[i - 1].t : -Infinity, h.t), box = hitsProduct(h.product).cost, profit = gmv - box - gmv * fee;
+    return { ...h, n: i + 1, from: i ? hits[i - 1].t : (ticks[0]?.[0] || h.t), gmv, orders, box, profit };
+  });
+  const last = hits[hits.length - 1].t, [nowG, nowO] = win(last, Infinity);
+  const by = {}; rows.forEach(r => { const k = r.hitBy || 'Unassigned', b = (by[k] ||= { n: 0, gmv: 0, profit: 0 }); b.n++; b.gmv += r.gmv; b.profit += r.profit; });
+  const green = rows.filter(r => r.profit >= 0).length;
+  return `<div class="brk-wrap">
+    <div class="head" style="margin-top:18px"><h3 style="margin:0;font-size:16px">By break today</h3>
+      <span class="hint">${green} of ${rows.length} breaks covered their box${S.hitsInfo?.source !== 'site' ? ' · <button class="btn" id="hitsRefresh" onclick="hitsTick(true)" style="padding:2px 9px;font-size:12px">Refresh helmets</button>' : ''}</span></div>
+    <div class="brk-by">${Object.entries(by).map(([k, b]) => `<span><b>${esc(k)}</b> ${b.n} break${b.n === 1 ? '' : 's'} · ${money(b.gmv, true)} · <span class="${b.profit < 0 ? 'neg' : 'green'}">${money(b.profit, true)}</span></span>`).join('')}</div>
+    <div class="scroll brk-scroll"><table class="brk"><thead><tr><th>#</th><th>Time</th><th>Hit by</th><th>Helmet</th><th>GMV</th><th>Orders</th><th>After box &amp; fees</th></tr></thead><tbody>
+      <tr class="now"><td>${rows.length + 1}</td><td>since ${tm(last)}</td><td colspan="2"><span class="hint">In progress, closes when the next helmet is logged</span></td><td>${money(nowG)}</td><td>${nowO}</td><td></td></tr>
+      ${rows.slice().reverse().map(r => `<tr><td>${r.n}</td><td>${tm(r.from)}–${tm(r.t)}</td><td>${esc(r.hitBy || '—')}</td><td>${esc(r.helmet || r.team || '')}</td><td>${money(r.gmv)}</td><td>${r.orders}</td><td class="${r.profit < 0 ? 'neg' : 'green'}">${money(r.profit, true)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="hint" style="margin:8px 0 0">Sales between two helmets count toward the second one. Log each helmet right after it's ripped so the breaks line up.${late ? ` ${late} helmet${late === 1 ? ' was' : 's were'} logged later and left out.` : ''}</p>
+  </div>`;
+}
+function paintLive(){ if (S.tab === 'days' && $('#liveBox')){ $('#liveBox').innerHTML = liveHTML(); } }
+async function liveTick(compare){
+  if (document.hidden && S.live) return;
+  try {
+    const r = await req('live' + (compare || !S.live?.compare ? '?compare=1' : ''));
+    S.live = r.error ? { ...(S.live || {}), error: r.error, at: Date.now() } : { ...r, compare: r.compare || S.live?.compare, at: Date.now() };
+  } catch (e){ S.live = { ...(S.live || {}), error: e.message, at: Date.now() }; }
+  if (S.live.date && S.live.date !== todayK()) S.live.compare = null;
+  // Feed today's live GMV into the dashboard and calendar until the morning sync saves the final number
+  let changed = false;
+  if (!S.live.error && S.live.date){
+    let row = S.days.find(x => x.Date === S.live.date);
+    if (!row){ row = { Date: S.live.date, _live: true }; S.days.push(row); }
+    if (typeof row.GMV !== 'number' || (row._live && row.GMV !== S.live.gmv) || S.live.gmv > row.GMV){ row.GMV = S.live.gmv; row.Orders = S.live.orders; row._live = true; changed = true; }
+  }
+  if (changed && (S.tab === 'days' || S.tab === 'cal')) render(); else paintLive();
+}
+async function hitsTick(force){
+  if (!force && (document.hidden || S.hitsInfo?.source !== 'site')) return;  // reading the hits site is free; Airtable calls are not
+  try { const h = await req('hits'); if (!h.error) { S.hits = Object.fromEntries((h.days || []).map(k => [k.date, k])); S.recentHits = h.recent || []; paintLive(); } } catch {}
+}
+function startLive(){
+  if (S.liveTimer) return;
+  liveTick(true);
+  let n = 0;
+  S.liveTimer = setInterval(() => { n++; liveTick(n % 10 === 0); hitsTick(); }, 60000);
+  setInterval(() => { if (S.live && !S.live.error && $('#liveAgo')) paintLive(); }, 15000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) liveTick(false); });
+}
+
 /* ---------- Where the money went ---------- */
 function flowTable(t){
   if (!t.sales && !t.expenses) return '';
@@ -353,6 +462,7 @@ function renderDays(){
   const pName = { day: 'Day', week: 'Week', month: 'Month' }[G];
 
   v.innerHTML = `
+    <div id="liveBox">${liveHTML()}</div>
     ${rangeBar(`${S.baseId ? `<a class="btn" href="https://airtable.com/${esc(S.baseId)}" target="_blank" rel="noopener" style="text-decoration:none">Open Airtable</a>` : ''}${S.tiktok?.connected ? `<button class="btn gold" id="pullY">Pull yesterday</button>` : ''}`)}
     <p class="hint">${!lo ? '' : lo === hi ? esc(dayLabel(lo, true)) : `${esc(dayLabel(lo, true))} to ${esc(dayLabel(hi, true))}`}</p>
     <div class="board four">
@@ -696,7 +806,7 @@ async function pull(from, to, btn){
 async function loadAll(){
   const [d, b, c, x, h] = await Promise.all([req('days'), req('breaks'), req('config').catch(() => ({})), req('expenses').catch(() => ({ expenses: [], missing: true })), req('hits').catch(e => ({ days: [], error: e.message }))]);
   S.days = d.days; S.baseId = d.baseId; S.breaks = b.breaks; S.expenses = x.expenses || []; S.expMissing = !!x.missing;
-  S.hits = Object.fromEntries((h.days || []).map(k => [k.date, k])); S.hitsInfo = { error: h.error || null, hasBreaker: !!h.hasBreaker };
+  S.hits = Object.fromEntries((h.days || []).map(k => [k.date, k])); S.recentHits = h.recent || []; S.hitsInfo = { error: h.error || null, hasBreaker: !!h.hasBreaker, source: h.source || null };
   if (c.config) S.cfg = { ...JSON.parse(JSON.stringify(DEFAULT_CONFIG)), ...c.config };
   // Repair products saved without an Airtable column name or price
   S.cfg.products = (S.cfg.products || []).filter(p => p && p.name).map(p => {
@@ -718,6 +828,7 @@ $$('nav button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; $$('nav
   render();
   await guarded(loadAll);
   try { S.tiktok = await req('tiktok-auth?action=status'); } catch (e){ S.tiktok = { connected: false, error: e.message }; }
+  if (S.tiktok?.connected) startLive();
   render();
 })();
 </script>
