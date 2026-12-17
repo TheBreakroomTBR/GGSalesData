@@ -9,7 +9,7 @@ const parts = ms => {
   return { day: `${p.year}-${p.month}-${p.day}`, min: Number(p.hour) * 60 + Number(p.minute) };
 };
 
-async function ordersFor(day, t) {
+async function ordersFor(day, t, started = Date.now()) {
   // Pull a window wide enough to cover the whole local day, then keep that day's orders
   const ge = Math.floor(Date.parse(day + 'T00:00:00Z') / 1000) - 6 * 3600;
   const lt = Math.min(Math.floor(Date.now() / 1000) + 60, Math.floor(Date.parse(addDays(day, 1) + 'T00:00:00Z') / 1000) + 14 * 3600);
@@ -20,7 +20,7 @@ async function ordersFor(day, t) {
     const d = await ttCall('POST', '/order/202309/orders/search', q, { create_time_ge: ge, create_time_lt: lt }, t.accessToken);
     out.push(...(d.orders || []));
     pageToken = d.next_page_token || '';
-  } while (pageToken && out.length < 4000);
+  } while (pageToken && out.length < 4000 && Date.now() - started < 8000);  // stay under Netlify's 10s limit
   return out.filter(o => o.status !== 'UNPAID').map(o => {
     const p = o.payment || {}, ms = Number(o.create_time) * 1000;
     const tax = p.tax != null ? Number(p.tax) : Number(p.product_tax || 0) + Number(p.shipping_fee_tax || 0);
@@ -35,6 +35,11 @@ exports.handler = async (event) => {
   try {
     const t = await ttTokens();
     const day = today(), now = Date.now(), nowMin = parts(now).min;
+    // ?compare=1: only the same weekday last week, up to this time of day (a separate call keeps each one fast)
+    if (event.queryStringParameters?.compare) {
+      const prevDay = addDays(day, -7), prev = await ordersFor(prevDay, t);
+      return json(200, { compare: { date: prevDay, gmvByNow: r2(prev.filter(o => o.min <= nowMin).reduce((a, o) => a + o.gmv, 0)), gmvTotal: r2(prev.reduce((a, o) => a + o.gmv, 0)) } });
+    }
     const list = await ordersFor(day, t);
     const hourly = Array.from({ length: 24 }, (_, h) => ({ hour: h, gmv: 0, orders: 0 }));
     let gmv = 0, lastHour = 0, lastAt = 0;
@@ -51,11 +56,6 @@ exports.handler = async (event) => {
       // every order today as [time ms, GMV, 1 if not cancelled] so the page can total each break
       ticks: list.map(o => [o.ms, r2(o.gmv), o.cancelled ? 0 : 1]).sort((a, b) => a[0] - b[0])
     };
-    // ?compare=1 also returns the same weekday last week, up to this time of day
-    if (event.queryStringParameters?.compare) {
-      const prevDay = addDays(day, -7), prev = await ordersFor(prevDay, t);
-      body.compare = { date: prevDay, gmvByNow: r2(prev.filter(o => o.min <= nowMin).reduce((a, o) => a + o.gmv, 0)), gmvTotal: r2(prev.reduce((a, o) => a + o.gmv, 0)) };
-    }
     return json(200, body);
   } catch (e) {
     return json(200, { error: e.message });
