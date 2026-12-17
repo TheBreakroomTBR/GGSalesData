@@ -157,7 +157,7 @@ const DEFAULT_CONFIG = {
 };
 const DAY_NON_COST = ['Date', 'Sales', 'GMV', 'Orders', 'Breaks', 'Helmets', 'Profit', 'Margin', 'Fees', 'id'];
 const COLORS = ['#c9b800', '#9b7bff', '#5fd1c1', '#ff9f6b', '#e57bd8', '#7bb6ff'];
-const S = { payoutBD: {}, payProgress: {}, payOpen: null, viewDate: null, past: {}, dayHits: {}, cutTimer: {}, cutoffs: {}, recentHits: [], calMonth: null, days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
+const S = { orders: {}, compareLoaded: {}, payoutBD: {}, payProgress: {}, payOpen: null, viewDate: null, past: {}, dayHits: {}, cutTimer: {}, cutoffs: {}, recentHits: [], calMonth: null, days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
   metric: 'profit', group: localStorage.getItem('pl_group') || 'day', tiktok: null, entryDate: null,
   notCost: JSON.parse(localStorage.getItem('pl_not_cost') || '[]') };
 
@@ -357,7 +357,8 @@ function liveHTML(L = S.live){
   const hl = h => `${h % 12 || 12}${h < 12 ? 'a' : 'p'}`;
   return `<section class="live">
     <div class="head"><h2><span class="dot ${hot ? 'on' : ''}" aria-hidden="true"></span>Today, live</h2>
-      <span class="hint" id="liveAgo">Updated ${ago((Date.now() - L.at) / 1000)}${lastOrder != null ? ` · last order ${ago(lastOrder)}` : ' · no orders yet'}</span></div>
+      <div class="row"><span class="hint" id="liveAgo">Updated ${ago((Date.now() - L.at) / 1000)}${lastOrder != null ? ` · last order ${ago(lastOrder)}` : ' · no orders yet'}</span>
+        <button class="btn" onclick="syncNow()" ${S.syncing ? 'disabled' : ''} style="padding:4px 12px;font-size:13px">${S.syncing ? 'Syncing…' : 'Sync now'}</button></div></div>
     <div class="ltiles">
       <div><div class="k">GMV so far</div><div class="v big">${money(gmv, true)}</div><div class="hint">${L.orders} orders</div></div>
       <div><div class="k">Last hour</div><div class="v">${money(L.lastHourGmv, true)}</div></div>
@@ -385,7 +386,8 @@ function pastHTML(L){
   const c = L.compare, diff = c && c.gmvTotal ? (gmv - c.gmvTotal) / c.gmvTotal : null;
   const first = L.ticks?.[0]?.[0], last = L.ticks?.[L.ticks.length - 1]?.[0], tm = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   return `<section class="live past">
-    <div class="head"><h2>${esc(dayLabel(L.date, true))}</h2><span class="hint">${first ? `Orders ${tm(first)} – ${tm(last)}` : 'No orders this day'}</span></div>
+    <div class="head"><h2>${esc(dayLabel(L.date, true))}</h2><div class="row"><span class="hint">${first ? `Orders ${tm(first)} – ${tm(last)}` : 'No orders this day'}</span>
+      <button class="btn" onclick="syncPast('${L.date}')" ${S.syncing ? 'disabled' : ''} style="padding:4px 12px;font-size:13px">${S.syncing ? 'Syncing…' : 'Sync'}</button></div></div>
     <div class="ltiles">
       <div><div class="k">GMV</div><div class="v big">${money(gmv, true)}</div><div class="hint">${L.orders} orders</div></div>
       <div><div class="k">Helmets opened</div><div class="v">${fmtN(helmets)}</div><div class="hint">${d?.auto ? 'from hits site' : d?.rows.length ? 'logged' : 'none logged'}</div></div>
@@ -473,14 +475,55 @@ async function loadCutoffs(date){
   try { const r = await req('cutoffs?date=' + date); S.cutoffs[date] = r.cutoffs || {}; S.cutoffsMissing = !!r.missing; } catch {}
 }
 function paintLive(force){ if (!force && document.activeElement?.closest?.('#liveBox') && document.activeElement.tagName === 'INPUT') return; if ((S.tab === 'days' || S.tab === 'today') && $('#liveBox')){ $('#liveBox').innerHTML = S.tab === 'today' && S.viewDate ? (S.past[S.viewDate] ? liveHTML(S.past[S.viewDate]) : '<section class="live"><p class="hint">Loading that day from TikTok…</p></section>') : liveHTML(); } }
-async function liveTick(compare){
+// ---- Orders kept in the page: the first load pulls the whole day, then each refresh only asks for new ones ----
+async function fetchOrders(date, sinceSec){
+  const out = []; let token = '', n = 0;
+  do {
+    const r = await req(`live?date=${date}${sinceSec ? '&since=' + sinceSec : ''}${token ? '&page_token=' + encodeURIComponent(token) : ''}`);
+    if (r.error) throw new Error(r.error);
+    out.push(...(r.orders || [])); token = r.page_token || '';
+  } while (token && ++n < 40);
+  return out;
+}
+const dayOrders = d => (S.orders[d] ||= new Map());
+async function syncOrders(date, full){
+  const m = dayOrders(date);
+  let since = null;
+  if (!full && m.size){ let mx = 0; m.forEach(o => mx = Math.max(mx, o[1])); since = Math.floor(mx / 1000) - 20 * 60; }
+  const got = await fetchOrders(date, since);
+  got.forEach(o => m.set(o[0], o));
+  return m;
+}
+// Today's (or a past day's) numbers from the kept orders
+function summarize(date, past){
+  const m = dayOrders(date), now = Date.now(), list = [...m.values()].filter(o => o[3]).sort((a, b) => a[1] - b[1]);
+  const hourly = Array.from({ length: 24 }, (_, h) => ({ hour: h, gmv: 0, orders: 0 }));
+  let gmv = 0, lastHour = 0;
+  for (const [, ms, g] of list){ gmv += g; const h = new Date(ms).getHours(); hourly[h].gmv += g; hourly[h].orders++; if (!past && now - ms <= 3600e3) lastHour += g; }
+  const d = new Date(); const nowMin = past ? 1439 : d.getHours() * 60 + d.getMinutes();
+  const c = S.orders[shift(date, -7)];
+  let compare = null;
+  if (c && S.compareLoaded[date]){
+    const cl = [...c.values()].filter(o => o[3]);
+    compare = { date: shift(date, -7), gmvTotal: cl.reduce((a, o) => a + o[2], 0), gmvByNow: cl.filter(o => { const t = new Date(o[1]); return t.getHours() * 60 + t.getMinutes() <= nowMin; }).reduce((a, o) => a + o[2], 0) };
+  }
+  return { date, past, gmv: Math.round(gmv * 100) / 100, orders: list.length, lastHourGmv: lastHour, lastOrderAt: list.length ? new Date(list[list.length - 1][1]).toISOString() : null,
+    nowMin, hourly, ticks: list.map(o => [o[1], o[2], 1]), compare, at: Date.now() };
+}
+async function loadCompare(date){
+  const p = shift(date, -7);
+  if (S.compareLoaded[date]) return;
+  try { await syncOrders(p, true); S.compareLoaded[date] = true; } catch {}
+}
+async function liveTick(){
+  const t = todayK();
   if (document.hidden && S.live) return;
-  if (compare || (S.live && !S.live.compare)) req('live?compare=1').then(r => { if (r.compare && S.live){ S.live.compare = r.compare; paintLive(); } }).catch(() => {});
   try {
-    const r = await req('live');
-    S.live = r.error ? { ...(S.live || {}), error: r.error, at: Date.now() } : { ...r, compare: S.live?.compare, at: Date.now() };
+    const first = !S.orders[t]?.size;
+    await syncOrders(t, first);
+    S.live = summarize(t, false);
   } catch (e){ S.live = { ...(S.live || {}), error: e.message, at: Date.now() }; }
-  if (S.live.date && S.live.date !== todayK()) S.live.compare = null;
+  if (!S.compareLoaded[t]) loadCompare(t).then(() => { if (S.live && !S.live.error) { S.live = summarize(t, false); paintLive(); } });
   // Feed today's live GMV into the dashboard and calendar until the morning sync saves the final number
   let changed = false;
   if (!S.live.error && S.live.date){
@@ -496,14 +539,42 @@ async function hitsTick(force){
   if (!force && (document.hidden || S.hitsInfo?.source !== 'site')) return;  // reading the hits site is free; Airtable calls are not
   try { const h = await req('hits'); if (!h.error) { S.hits = Object.fromEntries((h.days || []).map(k => [k.date, k])); S.recentHits = h.recent || []; paintLive(); } } catch {}
 }
+// Sync now: new orders, helmets and break times right away, then carry on with the normal schedule
+async function syncNow(){
+  if (S.syncing) return;
+  S.syncing = true; paintLive(true); clearTimeout(S.liveTimer);
+  const before = S.live?.orders || 0;
+  await Promise.all([liveTick(), hitsTick(true), loadCutoffs(todayK())]);
+  S.syncing = false; paintLive(true);
+  if (S.liveLoop) S.liveTimer = setTimeout(S.liveLoop, nextDelay());
+  if (!S.live?.error) toast(`Synced · ${money(S.live.gmv, true)} GMV, ${(S.live.orders || 0) - before > 0 ? `${S.live.orders - before} new order${S.live.orders - before === 1 ? '' : 's'}` : 'no new orders'}`);
+}
+async function syncPast(d){
+  if (S.syncing) return;
+  S.syncing = true; paintLive(true);
+  delete S.orders[d]; S.compareLoaded[d] = false; delete S.dayHits[d];
+  await loadPast(d);
+  S.syncing = false; paintLive(true); toast(`${dayLabel(d)} re-synced`);
+}
+// Refresh every minute while orders are coming in (any in the last 10 minutes), every 2 minutes when it's quiet
+function nextDelay(){
+  const last = S.live?.lastOrderAt ? Date.now() - Date.parse(S.live.lastOrderAt) : Infinity;
+  return last < 10 * 60e3 ? 60e3 : 120e3;
+}
 function startLive(){
-  if (S.liveTimer) return;
+  if (S.liveStarted) return;
+  S.liveStarted = true;
   loadCutoffs(todayK()).then(() => paintLive());
-  liveTick(true);
   let n = 0;
-  S.liveTimer = setInterval(() => { n++; liveTick(n % 10 === 0); hitsTick(); if (n % 5 === 0) loadCutoffs(todayK()).then(() => paintLive()); }, 60000);
+  const loop = async () => {
+    await liveTick(); hitsTick();
+    if (++n % 4 === 0) loadCutoffs(todayK()).then(() => paintLive());
+    S.liveTimer = setTimeout(loop, nextDelay());
+  };
+  S.liveLoop = loop;
+  loop();
   setInterval(() => { if (S.live && !S.live.error && $('#liveAgo')) paintLive(); }, 15000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) liveTick(false); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.live){ clearTimeout(S.liveTimer); loop(); } });
 }
 
 /* ---------- Reserve: TikTok's actual holds and releases (settled minus paid out) ---------- */
@@ -1024,13 +1095,16 @@ function renderToday(){
   else if (!S.past[d]) loadPast(d);
 }
 async function loadPast(d){
-  const [r, c, h] = await Promise.all([
-    req('live?date=' + d).catch(e => ({ error: e.message })),
-    req('live?compare=1&date=' + d).catch(() => ({})),
+  if (S.pastLoading?.[d]) return; (S.pastLoading ||= {})[d] = true;
+  let err = null;
+  const [, , h] = await Promise.all([
+    syncOrders(d, true).catch(e => { err = e.message; }),
+    loadCompare(d),
     req('hits?date=' + d).catch(() => ({})),
     loadCutoffs(d)]);
-  S.past[d] = { ...r, past: true, date: r.date || d, compare: c.compare || null, at: Date.now() };
+  S.past[d] = err ? { past: true, date: d, error: err, at: Date.now() } : summarize(d, true);
   if (h.recent) S.dayHits[d] = h.recent;
+  S.pastLoading[d] = false;
   if (S.tab === 'today' && (S.viewDate || todayK()) === d) paintLive(true);
 }
 function render(){ ({ pay: renderPayouts, today: renderToday, days: renderDays, log: renderLog, cal: renderCal, exp: renderExpenses, setup: renderSetup })[S.tab](); }
