@@ -1,6 +1,6 @@
 // Today's GMV as it comes in: adds up today's TikTok orders (near real time, unlike LIVE analytics,
 // which run a day or two behind). Read-only: nothing is written to Airtable, so polling is free.
-const { json, authed, ttCall, ttTokens, today, addDays } = require('../lib/shared');
+const { json, authed, ttCall, ttTokens, today, addDays, orderPaid, orderGmv } = require('../lib/shared');
 const TZ = process.env.TZ_NAME || 'America/New_York';
 
 const parts = ms => {
@@ -21,10 +21,10 @@ async function ordersFor(day, t, started = Date.now()) {
     out.push(...(d.orders || []));
     pageToken = d.next_page_token || '';
   } while (pageToken && out.length < 4000 && Date.now() - started < 8000);  // stay under Netlify's 10s limit
-  return out.filter(o => o.status !== 'UNPAID').map(o => {
-    const p = o.payment || {}, ms = Number(o.create_time) * 1000;
-    const tax = p.tax != null ? Number(p.tax) : Number(p.product_tax || 0) + Number(p.shipping_fee_tax || 0);
-    return { ...parts(ms), ms, gmv: Number(p.total_amount || 0) - tax, cancelled: o.status === 'CANCELLED' };
+  // Same rules as the daily sync, so live and final numbers agree with TikTok
+  return out.filter(orderPaid).map(o => {
+    const ms = Number(o.create_time) * 1000;
+    return { ...parts(ms), ms, gmv: orderGmv(o), cancelled: o.status === 'CANCELLED' };
   }).filter(o => o.day === day);
 }
 
@@ -50,11 +50,11 @@ exports.handler = async (event) => {
     }
     const body = {
       date: day, now: new Date(now).toISOString(), nowMin,
-      gmv: r2(gmv), orders: list.filter(o => !o.cancelled).length, lastHourGmv: r2(lastHour),
+      gmv: r2(gmv), orders: list.length, lastHourGmv: r2(lastHour),
       lastOrderAt: lastAt ? new Date(lastAt).toISOString() : null,
       hourly: hourly.map(h => ({ ...h, gmv: r2(h.gmv) })),
-      // every order today as [time ms, GMV, 1 if not cancelled] so the page can total each break
-      ticks: list.map(o => [o.ms, r2(o.gmv), o.cancelled ? 0 : 1]).sort((a, b) => a[0] - b[0])
+      // every paid order today as [time ms, GMV, 1] so the page can total each break
+      ticks: list.map(o => [o.ms, r2(o.gmv), 1]).sort((a, b) => a[0] - b[0])
     };
     return json(200, body);
   } catch (e) {
