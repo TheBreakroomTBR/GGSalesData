@@ -33,22 +33,25 @@ exports.handler = async (event) => {
     const groups = {};
     for (const s of statements) {
       if (!s.payment_id || s.payment_status !== 'PAID' || !pay[s.payment_id]) continue;
-      const g = (groups[s.payment_id] ||= { settled: 0, time: 0 });
+      const g = (groups[s.payment_id] ||= { settled: 0, time: 0, ids: [], revenue: 0 });
+      g.ids.push(s.id); g.revenue += Number(s.revenue_amount || 0);
       g.settled += Number(s.settlement_amount || 0);
       g.time = Math.max(g.time, Number(s.statement_time));
     }
-    const days = {};
+    const days = {}, payouts = [];
     for (const [id, g] of Object.entries(groups)) {
       const p = pay[id], paid = Number(p.amount?.value ?? p.settlement_amount?.value ?? 0);
       const diff = g.settled - paid, d = (days[dayOf(g.time)] ||= { held: 0, released: 0, settled: 0, paid: 0 });
       d.settled += g.settled; d.paid += paid;
       if (diff > 0) d.held += diff; else d.released += -diff;
+      payouts.push({ date: dayOf(g.time), statements: g.ids, revenue: r2(g.revenue), settled: r2(g.settled), paid: r2(paid), held: r2(Math.max(diff, 0)), released: r2(Math.max(-diff, 0)), paidAt: p.paid_time ? new Date(Number(p.paid_time) * 1000).toISOString() : null });
     }
+    payouts.sort((a, b) => b.date.localeCompare(a.date));
     const list = Object.entries(days).sort(([a], [b]) => a.localeCompare(b))
       .map(([date, v]) => ({ date, held: r2(v.held), released: r2(v.released), settled: r2(v.settled), paid: r2(v.paid) }));
     const pending = statements.filter(s => s.payment_status !== 'PAID').reduce((a, s) => a + Number(s.settlement_amount || 0), 0);
     return json(200, {
-      since: dayOf(since), days: list,
+      since: dayOf(since), days: list, payouts,
       balance: r2(list.reduce((a, d) => a + d.held - d.released, 0)),
       pendingPayout: r2(pending)
     });
