@@ -6,6 +6,16 @@ const TZ = process.env.TZ_NAME || 'America/New_York';
 const TT_API = 'https://open-api.tiktokglobalshop.com';
 const TT_AUTH = 'https://auth.tiktok-shops.com';
 const SKIP = ['UNPAID', 'CANCELLED', 'ON_HOLD'];
+// Paid = the buyer completed payment. Auction wins that time out unpaid are cancelled with no paid_time.
+const orderPaid = o => !!Number(o.paid_time) || !['UNPAID', 'CANCELLED'].includes(o.status);
+// TikTok's GMV for an order: item price after discounts + shipping charged. Tax and pass-through fees
+// (e.g. Colorado's retail delivery fee) are not GMV.
+const orderGmv = o => {
+  const p = o.payment || {};
+  if (p.sub_total != null) return Number(p.sub_total) + Number(p.shipping_fee || 0);
+  const tax = p.tax != null ? Number(p.tax) : Number(p.product_tax || 0) + Number(p.shipping_fee_tax || 0);
+  return Number(p.total_amount || 0) - tax - Number(p.retail_delivery_fee || 0);
+};
 
 const json = (statusCode, body) => ({ statusCode, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const safeParse = s => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
@@ -119,20 +129,20 @@ async function syncRange(from, to) {
     pageToken = d.next_page_token || '';
   } while (pageToken && orders.length < 5000);
 
-  // Sales = item subtotal (paid, not cancelled). GMV = what the buyer paid minus tax, incl. shipping,
-  // and like Seller Center it keeps cancelled/refunded orders in. Unpaid orders count toward neither.
+  // GMV and Orders match TikTok's own numbers: every order the buyer paid for (kept even if it was
+  // cancelled or refunded later), at item price + shipping. Orders never paid for are left out.
+  // Sales = item subtotal of paid orders that weren't cancelled.
   const totals = {};
   for (const o of orders) {
-    if (o.status === 'UNPAID') continue;
+    if (!orderPaid(o)) continue;
     const day = dayOf(Number(o.create_time) * 1000);
     if (day < from || day > to) continue;
     const p = o.payment || {};
     const t = (totals[day] ||= { sales: 0, orders: 0, gmv: 0 });
-    const tax = p.tax != null ? Number(p.tax) : Number(p.product_tax || 0) + Number(p.shipping_fee_tax || 0);
-    t.gmv += Number(p.total_amount || 0) - tax;
+    t.gmv += orderGmv(o);
+    t.orders++;
     if (SKIP.includes(o.status)) continue;
     t.sales += Number(p.sub_total ?? p.total_amount ?? 0);
-    t.orders++;
   }
   const r2 = n => Math.round(n * 100) / 100;
   const rows = Object.entries(totals).map(([d, v]) => ({ Date: d, Sales: r2(v.sales), GMV: r2(v.gmv), Orders: v.orders }));
@@ -141,4 +151,4 @@ async function syncRange(from, to) {
   return { from, to, orders: orders.length, days: rows };
 }
 
-module.exports = { DAYS, json, authed, at, listAll, upsertDays, getKV, setKV, ttCall, ttTokenCall, ttTokens, stateMake, stateOk, syncRange, today, addDays };
+module.exports = { orderPaid, orderGmv, DAYS, json, authed, at, listAll, upsertDays, getKV, setKV, ttCall, ttTokenCall, ttTokens, stateMake, stateOk, syncRange, today, addDays };
