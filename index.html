@@ -111,6 +111,7 @@ section.live{border-color:rgba(95,212,138,.35)}
 .brk-by b{color:var(--text)}
 .brk-scroll{max-height:320px;overflow:auto}
 table.brk td,table.brk th{white-space:nowrap}
+input.cut{background:var(--bg);border:1px solid var(--line);border-radius:6px;color:var(--text);padding:3px 6px;font:inherit;font-size:13px;color-scheme:dark}
 table.brk tr.now td{background:rgba(95,212,138,.08)}
 .live h2{display:flex;align-items:center;gap:8px}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);display:inline-block}
@@ -153,7 +154,7 @@ const DEFAULT_CONFIG = {
 };
 const DAY_NON_COST = ['Date', 'Sales', 'GMV', 'Orders', 'Breaks', 'Helmets', 'Profit', 'Margin', 'Fees', 'id'];
 const COLORS = ['#c9b800', '#9b7bff', '#5fd1c1', '#ff9f6b', '#e57bd8', '#7bb6ff'];
-const S = { recentHits: [], calMonth: null, days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
+const S = { cutTimer: {}, cutoffs: {}, recentHits: [], calMonth: null, days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
   metric: 'profit', group: localStorage.getItem('pl_group') || 'day', tiktok: null, entryDate: null,
   notCost: JSON.parse(localStorage.getItem('pl_not_cost') || '[]') };
 
@@ -364,35 +365,80 @@ function liveHTML(){
     ${bars.length ? `<div class="hbars" role="img" aria-label="GMV by hour today">${bars.map(h => `<div class="hb" title="${hl(h.hour)}: ${money(h.gmv)} · ${h.orders} orders"><i style="height:${Math.max(2, h.gmv / mx * 100)}%"></i><span>${hl(h.hour)}</span></div>`).join('')}</div>` : ''}
   </section>`;
 }
-// Each helmet logged on the hits site closes a break: sales since the previous helmet belong to it.
+// Breaks for the day: break n closes when its sales were capped (Cap sales / edited time) or, if not set,
+// when its helmet was logged on the hits site. Orders after one break's close and up to the next count toward the next.
+function breakList(L){
+  const caps = S.cutoffs[L.date] || {};
+  const dayOfMs = ms => ymd(new Date(ms));
+  const hits = S.recentHits.filter(h => h.date === L.date)
+    .sort((a, b) => (Number(a.breakNo) || 1e9) - (Number(b.breakNo) || 1e9) || Date.parse(a.created) - Date.parse(b.created));
+  const n = Math.max(hits.length, ...Object.keys(caps).map(Number), 0);
+  const rows = [];
+  for (let i = 1; i <= n; i++){
+    const h = hits[i - 1] || null, logged = h ? Date.parse(h.created) : NaN;
+    const capped = caps[i] ? Date.parse(caps[i]) : NaN;
+    const cut = !isNaN(capped) ? capped : (!isNaN(logged) && dayOfMs(logged) === L.date ? logged : null);
+    rows.push({ n: i, h, cut, src: !isNaN(capped) ? 'capped' : cut ? 'helmet' : 'none' });
+  }
+  return rows;
+}
 function breaksHTML(L){
   const ticks = L.ticks || [], fee = (Number(S.cfg.feePct) || 0) / 100;
-  const dayOfMs = ms => ymd(new Date(ms));
-  const all = S.recentHits.filter(h => h.date === L.date);
-  const hits = all.map(h => ({ ...h, t: Date.parse(h.created) })).filter(h => h.t && dayOfMs(h.t) === L.date).sort((a, b) => a.t - b.t);
-  const late = all.length - hits.length;
-  if (!hits.length) return `<div class="brk-wrap"><p class="hint" style="margin:14px 0 0">${all.length ? `${all.length} helmets today were logged after the stream, so sales can't be split by break.` : 'No helmets logged on the hits site yet today. Each one you add closes a break here.'}</p></div>`;
-  const tm = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const rows = breakList(L), tm = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const hhmm = ms => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const win = (from, to) => { let g = 0, o = 0; for (const [ms, v, ok] of ticks) if (ms > from && ms <= to){ g += v; o += ok; } return [g, o]; };
-  const rows = hits.map((h, i) => {
-    const [gmv, orders] = win(i ? hits[i - 1].t : -Infinity, h.t), box = hitsProduct(h.product).cost, profit = gmv - box - gmv * fee;
-    return { ...h, n: i + 1, from: i ? hits[i - 1].t : (ticks[0]?.[0] || h.t), gmv, orders, box, profit };
+  let prev = -Infinity, bad = false;
+  rows.forEach(r => {
+    if (r.cut == null){ r.gmv = null; return; }
+    if (r.cut < prev) bad = true;
+    [r.gmv, r.orders] = win(prev, r.cut); r.from = prev === -Infinity ? (ticks[0]?.[0] ?? r.cut) : prev; prev = Math.max(prev, r.cut);
+    r.box = hitsProduct(r.h?.product).cost; r.profit = r.gmv - r.box - r.gmv * fee;
   });
-  const last = hits[hits.length - 1].t, [nowG, nowO] = win(last, Infinity);
-  const by = {}; rows.forEach(r => { const k = r.hitBy || 'Unassigned', b = (by[k] ||= { n: 0, gmv: 0, profit: 0 }); b.n++; b.gmv += r.gmv; b.profit += r.profit; });
-  const green = rows.filter(r => r.profit >= 0).length;
+  const next = rows.length + 1, [nowG, nowO] = win(prev, Infinity), done = rows.filter(r => r.gmv != null);
+  const by = {}; done.forEach(r => { const k = r.h?.hitBy || 'Unassigned', b = (by[k] ||= { n: 0, gmv: 0, profit: 0 }); b.n++; b.gmv += r.gmv; b.profit += r.profit; });
+  const unset = rows.filter(r => r.gmv == null).length;
   return `<div class="brk-wrap">
     <div class="head" style="margin-top:18px"><h3 style="margin:0;font-size:16px">By break today</h3>
-      <span class="hint">${green} of ${rows.length} breaks covered their box${S.hitsInfo?.source !== 'site' ? ' · <button class="btn" id="hitsRefresh" onclick="hitsTick(true)" style="padding:2px 9px;font-size:12px">Refresh helmets</button>' : ''}</span></div>
-    <div class="brk-by">${Object.entries(by).map(([k, b]) => `<span><b>${esc(k)}</b> ${b.n} break${b.n === 1 ? '' : 's'} · ${money(b.gmv, true)} · <span class="${b.profit < 0 ? 'neg' : 'green'}">${money(b.profit, true)}</span></span>`).join('')}</div>
-    <div class="scroll brk-scroll"><table class="brk"><thead><tr><th>#</th><th>Time</th><th>Hit by</th><th>Helmet</th><th>GMV</th><th>Orders</th><th>After box &amp; fees</th></tr></thead><tbody>
-      <tr class="now"><td>${rows.length + 1}</td><td>since ${tm(last)}</td><td colspan="2"><span class="hint">In progress, closes when the next helmet is logged</span></td><td>${money(nowG)}</td><td>${nowO}</td><td></td></tr>
-      ${rows.slice().reverse().map(r => `<tr><td>${r.n}</td><td>${tm(r.from)}–${tm(r.t)}</td><td>${esc(r.hitBy || '—')}</td><td>${esc(r.helmet || r.team || '')}</td><td>${money(r.gmv)}</td><td>${r.orders}</td><td class="${r.profit < 0 ? 'neg' : 'green'}">${money(r.profit, true)}</td></tr>`).join('')}
+      <div class="row"><span class="hint">${done.filter(r => r.profit >= 0).length} of ${done.length} breaks covered their box</span>
+        ${S.hitsInfo?.source !== 'site' ? '<button class="btn" onclick="hitsTick(true)" style="padding:4px 10px;font-size:13px">Refresh helmets</button>' : ''}
+        <button class="btn gold" onclick="capNow(${next})" title="Sales for break ${next} are full: orders from now on count toward break ${next + 1}">Cap break ${next} sales</button></div></div>
+    ${Object.keys(by).length ? `<div class="brk-by">${Object.entries(by).map(([k, b]) => `<span><b>${esc(k)}</b> ${b.n} break${b.n === 1 ? '' : 's'} · ${money(b.gmv, true)} · <span class="${b.profit < 0 ? 'neg' : 'green'}">${money(b.profit, true)}</span></span>`).join('')}</div>` : ''}
+    ${bad ? `<div class="banner" style="margin:8px 0">Some sales-closed times are out of order. Check the times below.</div>` : ''}
+    <div class="scroll brk-scroll"><table class="brk"><thead><tr><th>#</th><th>Sales closed</th><th>Hit by</th><th>Helmet</th><th>GMV</th><th>Orders</th><th>After box &amp; fees</th></tr></thead><tbody>
+      <tr class="now"><td>${next}</td><td>selling since ${prev === -Infinity ? 'start' : tm(prev)}</td><td colspan="2"><span class="hint">Open. Press Cap when the teams are full.</span></td><td>${money(nowG)}</td><td>${nowO}</td><td></td></tr>
+      ${rows.slice().reverse().map(r => `<tr>
+        <td>${r.n}</td>
+        <td><input type="time" class="cut" value="${r.cut != null ? hhmm(r.cut) : ''}" onchange="setCut(${r.n}, this.value)" aria-label="Sales closed for break ${r.n}">
+          <span class="hint">${r.src === 'capped' ? `<a href="#" onclick="setCut(${r.n}, '');return false" title="Use the helmet's logged time instead">reset</a>` : r.src === 'helmet' ? 'helmet log' : '<span class="neg">set time</span>'}</span></td>
+        <td>${esc(r.h?.hitBy || '—')}</td><td>${r.h ? esc(r.h.helmet || r.h.team || '') : '<span class="hint">helmet not logged yet</span>'}</td>
+        <td>${r.gmv == null ? '—' : money(r.gmv)}</td><td>${r.gmv == null ? '' : r.orders}</td>
+        <td class="${r.gmv == null ? '' : r.profit < 0 ? 'neg' : 'green'}">${r.gmv == null ? '' : money(r.profit, true)}</td></tr>`).join('')}
     </tbody></table></div>
-    <p class="hint" style="margin:8px 0 0">Sales between two helmets count toward the second one. Log each helmet right after it's ripped so the breaks line up.${late ? ` ${late} helmet${late === 1 ? ' was' : 's were'} logged later and left out.` : ''}</p>
+    <p class="hint" style="margin:8px 0 0">A break's sales run until its sales close: press <b>Cap</b> when its teams are full, or type the time. Without one, the time its helmet was logged is used.${unset ? ` ${unset} break${unset === 1 ? ' needs' : 's need'} a time; their sales count toward the next break until then.` : ''}</p>
   </div>`;
 }
-function paintLive(){ if ((S.tab === 'days' || S.tab === 'today') && $('#liveBox')){ $('#liveBox').innerHTML = liveHTML(); } }
+async function saveCut(n, iso){
+  const date = S.live?.date || todayK(), caps = (S.cutoffs[date] ||= {});
+  const old = caps[n];
+  if (iso) caps[n] = iso; else delete caps[n];
+  paintLive(true);
+  try { await req('cutoffs', { method: 'POST', body: JSON.stringify({ date, n, closedAt: iso || null }) }); }
+  catch (e){ if (old) caps[n] = old; else delete caps[n]; paintLive(true); toast(`Couldn't save break ${n}: ${e.message}`, true); }
+}
+function capNow(n){ saveCut(n, new Date().toISOString()); toast(`Break ${n} sales capped at ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. New orders count toward break ${n + 1}.`); }
+function setCut(n, v){
+  clearTimeout(S.cutTimer[n]);
+  if (!v) return saveCut(n, '');
+  S.cutTimer[n] = setTimeout(() => setCutNow(n, v), 900);
+}
+function setCutNow(n, v){
+  const [h, m] = v.split(':').map(Number), d = new Date((S.live?.date || todayK()) + 'T00:00:00'); d.setHours(h, m, 59, 0);
+  saveCut(n, d.toISOString());
+}
+async function loadCutoffs(date){
+  try { const r = await req('cutoffs?date=' + date); S.cutoffs[date] = r.cutoffs || {}; S.cutoffsMissing = !!r.missing; } catch {}
+}
+function paintLive(force){ if (!force && document.activeElement?.closest?.('#liveBox') && document.activeElement.tagName === 'INPUT') return; if ((S.tab === 'days' || S.tab === 'today') && $('#liveBox')){ $('#liveBox').innerHTML = liveHTML(); } }
 async function liveTick(compare){
   if (document.hidden && S.live) return;
   if (compare || (S.live && !S.live.compare)) req('live?compare=1').then(r => { if (r.compare && S.live){ S.live.compare = r.compare; paintLive(); } }).catch(() => {});
@@ -408,7 +454,8 @@ async function liveTick(compare){
     if (!row){ row = { Date: S.live.date, _live: true }; S.days.push(row); }
     if (typeof row.GMV !== 'number' || (row._live && row.GMV !== S.live.gmv) || S.live.gmv > row.GMV){ row.GMV = S.live.gmv; row.Orders = S.live.orders; row._live = true; changed = true; }
   }
-  if (changed && (S.tab === 'days' || S.tab === 'cal')) render(); else paintLive();
+  const editing = document.activeElement?.tagName === 'INPUT' && document.activeElement.closest?.('#view');
+  if (changed && !editing && (S.tab === 'days' || S.tab === 'cal')) render(); else paintLive();
   if (S.live.error && S.live.gmv != null) toast(`Live GMV: ${S.live.error}`, true);
 }
 async function hitsTick(force){
@@ -417,9 +464,10 @@ async function hitsTick(force){
 }
 function startLive(){
   if (S.liveTimer) return;
+  loadCutoffs(todayK()).then(() => paintLive());
   liveTick(true);
   let n = 0;
-  S.liveTimer = setInterval(() => { n++; liveTick(n % 10 === 0); hitsTick(); }, 60000);
+  S.liveTimer = setInterval(() => { n++; liveTick(n % 10 === 0); hitsTick(); if (n % 5 === 0) loadCutoffs(todayK()).then(() => paintLive()); }, 60000);
   setInterval(() => { if (S.live && !S.live.error && $('#liveAgo')) paintLive(); }, 15000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) liveTick(false); });
 }
