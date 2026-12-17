@@ -127,7 +127,7 @@ table.brk tr.now td{background:rgba(95,212,138,.08)}
 @media (max-width:900px){.ltiles{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:480px){.ltiles{grid-template-columns:repeat(2,minmax(0,1fr))}.ltiles .v.big{font-size:28px}}
 @media (prefers-reduced-motion:reduce){.dot.on{animation:none}}
-@media (max-width:480px){nav{width:100%;justify-content:space-between}nav{gap:0}nav button{padding:7px 5px;font-size:13px;white-space:nowrap}}
+@media (max-width:480px){nav{width:100%;justify-content:space-between}nav{gap:0;overflow-x:auto;scrollbar-width:none;max-width:100%}nav button{padding:7px 6px;font-size:13px;white-space:nowrap;flex-shrink:0}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -135,7 +135,7 @@ table.brk tr.now td{background:rgba(95,212,138,.08)}
 <div class="wrap">
   <header>
     <div><h1>Helmet Live</h1><div class="sub">Daily profit &amp; loss</div></div>
-    <nav role="tablist"><button data-tab="days" aria-selected="true">Dashboard</button><button data-tab="log" aria-selected="false">Log a day</button><button data-tab="cal" aria-selected="false">Calendar</button><button data-tab="exp" aria-selected="false">Expenses</button><button data-tab="setup" aria-selected="false">Setup</button></nav>
+    <nav role="tablist"><button data-tab="days" aria-selected="true">Dashboard</button><button data-tab="today" aria-selected="false">Today</button><button data-tab="log" aria-selected="false">Log a day</button><button data-tab="cal" aria-selected="false">Calendar</button><button data-tab="exp" aria-selected="false">Expenses</button><button data-tab="setup" aria-selected="false">Setup</button></nav>
   </header>
   <main id="view"></main>
 </div>
@@ -335,8 +335,9 @@ function bindRange(v){
 
 /* ---------- Live today: GMV from today's orders, refreshed every minute ---------- */
 function liveHTML(){
-  const L = S.live; if (!L) return '';
-  if (L.error) return `<p class="hint">Live GMV: <span class="neg">${esc(L.error)}</span></p>`;
+  const L = S.live;
+  if (!L) return S.tiktok?.connected ? `<section class="live"><h2><span class="dot" aria-hidden="true"></span>Today, live</h2><p class="hint">Loading today's GMV from TikTok…</p></section>` : S.tiktok ? `<p class="hint">Live GMV needs TikTok connected (Setup → TikTok Shop).</p>` : '';
+  if (L.error && !L.gmv && L.gmv !== 0) return `<p class="hint">Live GMV: <span class="neg">${esc(L.error)}</span></p>`;
   const d = buildDays().find(x => x.date === L.date), gmv = L.gmv;
   const helmets = d?.boxes || 0, boxCost = d?.split.boxes || 0, ship = d?.split.shipping || 0, overhead = d?.overhead || 0;
   const fees = gmv * (Number(S.cfg.feePct) || 0) / 100, profit = gmv - boxCost - fees - ship - overhead;
@@ -391,12 +392,13 @@ function breaksHTML(L){
     <p class="hint" style="margin:8px 0 0">Sales between two helmets count toward the second one. Log each helmet right after it's ripped so the breaks line up.${late ? ` ${late} helmet${late === 1 ? ' was' : 's were'} logged later and left out.` : ''}</p>
   </div>`;
 }
-function paintLive(){ if (S.tab === 'days' && $('#liveBox')){ $('#liveBox').innerHTML = liveHTML(); } }
+function paintLive(){ if ((S.tab === 'days' || S.tab === 'today') && $('#liveBox')){ $('#liveBox').innerHTML = liveHTML(); } }
 async function liveTick(compare){
   if (document.hidden && S.live) return;
+  if (compare || (S.live && !S.live.compare)) req('live?compare=1').then(r => { if (r.compare && S.live){ S.live.compare = r.compare; paintLive(); } }).catch(() => {});
   try {
-    const r = await req('live' + (compare || !S.live?.compare ? '?compare=1' : ''));
-    S.live = r.error ? { ...(S.live || {}), error: r.error, at: Date.now() } : { ...r, compare: r.compare || S.live?.compare, at: Date.now() };
+    const r = await req('live');
+    S.live = r.error ? { ...(S.live || {}), error: r.error, at: Date.now() } : { ...r, compare: S.live?.compare, at: Date.now() };
   } catch (e){ S.live = { ...(S.live || {}), error: e.message, at: Date.now() }; }
   if (S.live.date && S.live.date !== todayK()) S.live.compare = null;
   // Feed today's live GMV into the dashboard and calendar until the morning sync saves the final number
@@ -407,6 +409,7 @@ async function liveTick(compare){
     if (typeof row.GMV !== 'number' || (row._live && row.GMV !== S.live.gmv) || S.live.gmv > row.GMV){ row.GMV = S.live.gmv; row.Orders = S.live.orders; row._live = true; changed = true; }
   }
   if (changed && (S.tab === 'days' || S.tab === 'cal')) render(); else paintLive();
+  if (S.live.error && S.live.gmv != null) toast(`Live GMV: ${S.live.error}`, true);
 }
 async function hitsTick(force){
   if (!force && (document.hidden || S.hitsInfo?.source !== 'site')) return;  // reading the hits site is free; Airtable calls are not
@@ -817,7 +820,8 @@ async function loadAll(){
   if (!Array.isArray(S.cfg.breakers) || !S.cfg.breakers.length) S.cfg.breakers = [...DEFAULT_CONFIG.breakers];
   render();
 }
-function render(){ ({ days: renderDays, log: renderLog, cal: renderCal, exp: renderExpenses, setup: renderSetup })[S.tab](); }
+function renderToday(){ $('#view').innerHTML = `<div id="liveBox">${liveHTML()}</div>`; if (S.tiktok?.connected) startLive(); }
+function render(){ ({ today: renderToday, days: renderDays, log: renderLog, cal: renderCal, exp: renderExpenses, setup: renderSetup })[S.tab](); }
 $$('nav button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; $$('nav button').forEach(x => x.setAttribute('aria-selected', x === b)); render(); });
 
 (async () => {
@@ -828,7 +832,7 @@ $$('nav button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; $$('nav
   render();
   await guarded(loadAll);
   try { S.tiktok = await req('tiktok-auth?action=status'); } catch (e){ S.tiktok = { connected: false, error: e.message }; }
-  if (S.tiktok?.connected) startLive();
+  if (S.tiktok?.connected){ startLive(); paintLive(); } else if (S.tab === 'days' || S.tab === 'today') render();
   render();
 })();
 </script>
