@@ -34,9 +34,12 @@ exports.handler = async (event) => {
   if (!authed(event)) return json(401, { error: 'Unauthorized' });
   try {
     const t = await ttTokens();
-    const day = today(), now = Date.now(), nowMin = parts(now).min;
+    // ?date=YYYY-MM-DD looks back at a past day (whole day); default is today so far
+    const q = event.queryStringParameters || {}, t0 = today();
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(q.date || '') && q.date <= t0 ? q.date : t0;
+    const past = day < t0, now = past ? Date.parse(addDays(day, 1) + 'T12:00:00Z') : Date.now(), nowMin = past ? 1439 : parts(now).min;
     // ?compare=1: only the same weekday last week, up to this time of day (a separate call keeps each one fast)
-    if (event.queryStringParameters?.compare) {
+    if (q.compare) {
       const prevDay = addDays(day, -7), prev = await ordersFor(prevDay, t);
       return json(200, { compare: { date: prevDay, gmvByNow: r2(prev.filter(o => o.min <= nowMin).reduce((a, o) => a + o.gmv, 0)), gmvTotal: r2(prev.reduce((a, o) => a + o.gmv, 0)) } });
     }
@@ -45,11 +48,11 @@ exports.handler = async (event) => {
     let gmv = 0, lastHour = 0, lastAt = 0;
     for (const o of list) {
       gmv += o.gmv; hourly[Math.floor(o.min / 60)].gmv += o.gmv; hourly[Math.floor(o.min / 60)].orders++;
-      if (now - o.ms <= 3600e3) lastHour += o.gmv;
+      if (!past && now - o.ms <= 3600e3) lastHour += o.gmv;
       lastAt = Math.max(lastAt, o.ms);
     }
     const body = {
-      date: day, now: new Date(now).toISOString(), nowMin,
+      date: day, past, now: new Date(now).toISOString(), nowMin,
       gmv: r2(gmv), orders: list.length, lastHourGmv: r2(lastHour),
       lastOrderAt: lastAt ? new Date(lastAt).toISOString() : null,
       hourly: hourly.map(h => ({ ...h, gmv: r2(h.gmv) })),

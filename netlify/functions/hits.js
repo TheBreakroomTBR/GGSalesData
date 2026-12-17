@@ -50,8 +50,10 @@ exports.handler = async (event) => {
       d.total++;
     }
     // Each hit of the last two days with the time it was logged, to line up sales with each break
+    // ?date=YYYY-MM-DD returns that day's hits instead
+    const qd = event.queryStringParameters?.date, one = /^\d{4}-\d{2}-\d{2}$/.test(qd || '') ? qd : null;
     const since = new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10);
-    const recent = hits.filter(h => String(h.date || '') >= since && h.created)
+    const recent = hits.filter(h => (one ? String(h.date || '').slice(0, 10) === one : String(h.date || '') >= since) && h.created)
       .map(h => ({ date: String(h.date).slice(0, 10), created: h.created, breakNo: h.breakNo ?? null, hitBy: h.hitBy || '', team: h.team || '', helmet: h.helmet || '', product: h.product || '' }));
     return json(200, { recent, days: Object.values(days).sort((a, b) => a.date.localeCompare(b.date)), hasBreaker: true, source: SITE ? 'site' : 'airtable' });
   } catch (e) {
