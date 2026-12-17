@@ -137,7 +137,7 @@ table.brk tr.now td{background:rgba(95,212,138,.08)}
 <div class="wrap">
   <header>
     <div><h1>Helmet Live</h1><div class="sub">Daily profit &amp; loss</div></div>
-    <nav role="tablist"><button data-tab="days" aria-selected="true">Dashboard</button><button data-tab="today" aria-selected="false">Today</button><button data-tab="log" aria-selected="false">Log a day</button><button data-tab="cal" aria-selected="false">Calendar</button><button data-tab="exp" aria-selected="false">Expenses</button><button data-tab="setup" aria-selected="false">Setup</button></nav>
+    <nav role="tablist"><button data-tab="days" aria-selected="true">Dashboard</button><button data-tab="today" aria-selected="false">Today</button><button data-tab="log" aria-selected="false">Log a day</button><button data-tab="cal" aria-selected="false">Calendar</button><button data-tab="pay" aria-selected="false">Payouts</button><button data-tab="exp" aria-selected="false">Expenses</button><button data-tab="setup" aria-selected="false">Setup</button></nav>
   </header>
   <main id="view"></main>
 </div>
@@ -146,6 +146,8 @@ table.brk tr.now td{background:rgba(95,212,138,.08)}
 const API = '/.netlify/functions', KEYK = 'pl_admin_key';
 const DEFAULT_CONFIG = {
   feePct: 8,
+  reservePct: 5,
+  reserveOn: true,
   feeBase: 'gmv',
   breakers: ['Sam', 'Kris'],
   products: [
@@ -155,7 +157,7 @@ const DEFAULT_CONFIG = {
 };
 const DAY_NON_COST = ['Date', 'Sales', 'GMV', 'Orders', 'Breaks', 'Helmets', 'Profit', 'Margin', 'Fees', 'id'];
 const COLORS = ['#c9b800', '#9b7bff', '#5fd1c1', '#ff9f6b', '#e57bd8', '#7bb6ff'];
-const S = { viewDate: null, past: {}, dayHits: {}, cutTimer: {}, cutoffs: {}, recentHits: [], calMonth: null, days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
+const S = { payoutBD: {}, payProgress: {}, payOpen: null, viewDate: null, past: {}, dayHits: {}, cutTimer: {}, cutoffs: {}, recentHits: [], calMonth: null, days: [], breaks: [], expenses: [], hits: {}, hitsInfo: null, expMissing: false, expEdit: null, baseId: '', cfg: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), tab: 'days', range: 'week', from: '', to: '',
   metric: 'profit', group: localStorage.getItem('pl_group') || 'day', tiktok: null, entryDate: null,
   notCost: JSON.parse(localStorage.getItem('pl_not_cost') || '[]') };
 
@@ -260,6 +262,7 @@ function buildDays(){
   const map = {}, dCols = dayCostCols(), oh = overheadByDay();
   const get = k => (map[k] ||= { date: k, row: null, rows: [] });
   Object.keys(oh).forEach(get);
+  if (reserveOn()) (S.reserve?.days || []).forEach(d => (d.held || d.released) && get(d.date));
   S.days.forEach(d => d.Date && (get(d.Date).row = d));
   S.breaks.forEach(b => b.Date && get(b.Date).rows.push(b));
   // Days with nothing logged by hand use the hits site's count automatically
@@ -271,7 +274,8 @@ function buildDays(){
     const dayCost = dCols.reduce((a, c) => a + num(x.row?.[c]), 0) + fees;
     const costs = dayCost + rs.reduce((a, b) => a + rowCost(b), 0);
     const overhead = oh[x.date]?.total || 0, overheadBy = oh[x.date]?.by || {};
-    const profit = (typeof x.row?.Profit === 'number' ? x.row.Profit : sales - costs) - overhead;
+    const rv = reserveFor(x.date, sales);
+    const profit = (typeof x.row?.Profit === 'number' ? x.row.Profit : sales - costs) - overhead - rv.hold + rv.release;
     const boxCostT = rs.reduce((a, b) => a + boxCost(b), 0), shipT = dCols.includes('Shipping') ? num(x.row?.Shipping) : 0;
     const otherT = costs - boxCostT - fees - shipT;
     const byProd = {}; S.cfg.products.forEach(p => byProd[p.name] = rs.reduce((a, b) => a + num(b[p.field]), 0));
@@ -287,7 +291,7 @@ function buildDays(){
       return { b, sales: s, costs: rowCost(b) + (sales ? dayCost * s / sales : dayCost / rs.length), helmets: boxesOf(b), boxes: boxesOf(b) };
     });
     return { date: x.date, auto: !!x.auto, hitsTotal: S.hits[x.date]?.total || 0, row: x.row, rows: rs, alloc, sales, costs, profit, helmets, boxes, byProd, orders: num(x.row?.Orders), hasCosts: rs.length > 0 || typeof x.row?.Profit === 'number', fees, shipping: num(x.row?.Shipping),
-      overhead, overheadBy, expenses: costs + overhead, split: { boxes: boxCostT, fees, shipping: shipT, other: otherT } };
+      overhead, overheadBy, expenses: costs + overhead + rv.hold - rv.release, reserveEst: rv.est, split: { boxes: boxCostT, fees, shipping: shipT, other: otherT, held: rv.hold, released: rv.release } };
   }).sort((a, b) => a.date.localeCompare(b.date));
 }
 function bounds(){
@@ -297,7 +301,7 @@ function bounds(){
 }
 const inRange = list => { const [a, b] = bounds(); return list.filter(d => d.date >= a && d.date <= b); };
 function sum(days){
-  const t = { sales: 0, costs: 0, profit: 0, helmets: 0, boxes: 0, orders: 0, byProd: {}, overhead: 0, expenses: 0, overheadBy: {}, split: { boxes: 0, fees: 0, shipping: 0, other: 0 } };
+  const t = { sales: 0, costs: 0, profit: 0, helmets: 0, boxes: 0, orders: 0, byProd: {}, overhead: 0, expenses: 0, overheadBy: {}, split: { boxes: 0, fees: 0, shipping: 0, other: 0, held: 0, released: 0 } };
   S.cfg.products.forEach(p => t.byProd[p.name] = 0);
   days.forEach(d => { t.sales += d.sales; t.costs += d.costs; t.profit += d.profit; t.overhead += d.overhead; t.expenses += d.expenses;
     Object.entries(d.split).forEach(([k, n]) => t.split[k] += n); Object.entries(d.overheadBy).forEach(([k, n]) => t.overheadBy[k] = (t.overheadBy[k] || 0) + n); t.helmets += d.helmets; t.boxes += d.boxes; t.orders += d.orders; Object.entries(d.byProd).forEach(([k, n]) => t.byProd[k] = (t.byProd[k] || 0) + n); });
@@ -342,7 +346,7 @@ function liveHTML(L = S.live){
   if (L.error && !L.gmv && L.gmv !== 0) return `<p class="hint">Live GMV: <span class="neg">${esc(L.error)}</span></p>`;
   const d = buildDays().find(x => x.date === L.date), gmv = L.gmv;
   const helmets = d?.boxes || 0, boxCost = d?.split.boxes || 0, ship = d?.split.shipping || 0, overhead = d?.overhead || 0;
-  const fees = gmv * (Number(S.cfg.feePct) || 0) / 100, profit = gmv - boxCost - fees - ship - overhead;
+  const rv = reserveFor(L.date, gmv), fees = gmv * (Number(S.cfg.feePct) || 0) / 100, profit = gmv - boxCost - fees - ship - overhead - rv.hold + rv.release;
   const avgBox = helmets ? boxCost / helmets : (S.cfg.products[0]?.cost || 0), perHelmet = helmets ? gmv / helmets : 0;
   const ago = s => s < 60 ? `${Math.max(0, Math.round(s))}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.floor(s / 3600)}h ${Math.round(s % 3600 / 60)}m ago`;
   const lastOrder = L.lastOrderAt ? (Date.now() - Date.parse(L.lastOrderAt)) / 1000 : null;
@@ -359,7 +363,7 @@ function liveHTML(L = S.live){
       <div><div class="k">Last hour</div><div class="v">${money(L.lastHourGmv, true)}</div></div>
       <div><div class="k">Helmets opened</div><div class="v">${fmtN(helmets)}</div><div class="hint">${d?.auto ? 'from hits site' : d?.rows.length ? 'logged' : 'none logged yet'}</div></div>
       <div><div class="k">GMV per helmet</div><div class="v ${helmets ? (perHelmet >= avgBox ? 'green' : 'neg') : ''}">${helmets ? money(perHelmet) : '—'}</div><div class="hint">box costs ${money(avgBox)}</div></div>
-      <div><div class="k">Profit so far</div><div class="v ${profit < 0 ? 'neg' : 'green'}">${money(profit, true)}</div><div class="hint">after boxes, fees${ship ? ', shipping' : ''}, overhead</div></div>
+      <div><div class="k">Profit so far</div><div class="v ${profit < 0 ? 'neg' : 'green'}">${money(profit, true)}</div><div class="hint">after boxes, fees${ship ? ', shipping' : ''}, overhead${rv.hold || rv.release ? `, reserve ${rv.est ? '(est.)' : ''}` : ''}</div></div>
       <div><div class="k">Vs last ${c ? esc(new Date(c.date + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long' })) : 'week'}</div><div class="v ${diff == null ? '' : diff >= 0 ? 'green' : 'neg'}">${diff == null ? '—' : `${diff >= 0 ? '+' : '−'}${Math.abs(diff * 100).toFixed(0)}%`}</div><div class="hint">${c ? `${money(c.gmvByNow, true)} by now, ${money(c.gmvTotal, true)} all day` : 'loading'}</div></div>
     </div>
     ${breaksHTML(L)}
@@ -376,7 +380,7 @@ function pastHTML(L){
   if (L.error && L.gmv == null) return `<section class="live"><p class="hint neg">${esc(L.error)}</p></section>`;
   const d = buildDays().find(x => x.date === L.date), gmv = L.gmv;
   const helmets = d?.boxes || 0, boxCost = d?.split.boxes || 0, ship = d?.split.shipping || 0, overhead = d?.overhead || 0;
-  const fees = gmv * (Number(S.cfg.feePct) || 0) / 100, profit = gmv - boxCost - fees - ship - overhead;
+  const rv = reserveFor(L.date, gmv), fees = gmv * (Number(S.cfg.feePct) || 0) / 100, profit = gmv - boxCost - fees - ship - overhead - rv.hold + rv.release;
   const avgBox = helmets ? boxCost / helmets : (S.cfg.products[0]?.cost || 0), perHelmet = helmets ? gmv / helmets : 0;
   const c = L.compare, diff = c && c.gmvTotal ? (gmv - c.gmvTotal) / c.gmvTotal : null;
   const first = L.ticks?.[0]?.[0], last = L.ticks?.[L.ticks.length - 1]?.[0], tm = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -386,7 +390,7 @@ function pastHTML(L){
       <div><div class="k">GMV</div><div class="v big">${money(gmv, true)}</div><div class="hint">${L.orders} orders</div></div>
       <div><div class="k">Helmets opened</div><div class="v">${fmtN(helmets)}</div><div class="hint">${d?.auto ? 'from hits site' : d?.rows.length ? 'logged' : 'none logged'}</div></div>
       <div><div class="k">GMV per helmet</div><div class="v ${helmets ? (perHelmet >= avgBox ? 'green' : 'neg') : ''}">${helmets ? money(perHelmet) : '—'}</div><div class="hint">box costs ${money(avgBox)}</div></div>
-      <div><div class="k">Net profit</div><div class="v ${profit < 0 ? 'neg' : 'green'}">${money(profit, true)}</div><div class="hint">after boxes, fees${ship ? ', shipping' : ''}, overhead</div></div>
+      <div><div class="k">Net profit</div><div class="v ${profit < 0 ? 'neg' : 'green'}">${money(profit, true)}</div><div class="hint">after boxes, fees${ship ? ', shipping' : ''}, overhead${rv.hold || rv.release ? `, reserve ${rv.est ? '(est.)' : ''}` : ''}</div></div>
       <div><div class="k">Vs ${c ? esc(new Date(c.date + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })) : 'week before'}</div><div class="v ${diff == null ? '' : diff >= 0 ? 'green' : 'neg'}">${diff == null ? '—' : `${diff >= 0 ? '+' : '−'}${Math.abs(diff * 100).toFixed(0)}%`}</div><div class="hint">${c ? `${money(c.gmvTotal, true)} that day` : ''}</div></div>
       <div><div class="k">Fees (${Number(S.cfg.feePct) || 0}%)</div><div class="v">${money(fees, true)}</div></div>
     </div>
@@ -525,6 +529,81 @@ function reserveHTML(t, a, b){
   </section>`;
 }
 
+/* ---------- TikTok reserve in the daily P&L ---------- */
+// Each day: the reserve TikTok actually held minus what it released (from payouts). Days TikTok hasn't paid out yet
+// (today, yesterday) use an estimate: reservePct of GMV.
+const reserveOn = () => S.cfg.reserveOn !== false;
+function reserveFor(k, sales){
+  if (!reserveOn()) return { hold: 0, release: 0, est: false };
+  const R = S.reserve, a = R?.byDate?.[k];
+  if (a) return { hold: a.held, release: a.released, est: false };
+  const last = R?.days?.length ? R.days[R.days.length - 1].date : '';
+  if (sales > 0 && k > last) return { hold: sales * (Number(S.cfg.reservePct ?? 5) / 100), release: 0, est: true };
+  return { hold: 0, release: 0, est: false };
+}
+
+/* ---------- Payouts tab ---------- */
+function renderPayouts(){
+  const v = $('#view'), R = S.reserve, t = todayK();
+  if (!S.tiktok?.connected){ v.innerHTML = '<section><p class="hint">Connect TikTok on Setup to see payouts.</p></section>'; return; }
+  if (!R){ v.innerHTML = '<section><p class="hint">Loading payouts from TikTok…</p></section>'; return; }
+  if (R.error){ v.innerHTML = `<section><p class="hint neg">${esc(R.error)}</p></section>`; return; }
+  const from = shift(t, -29), last30 = R.days.filter(d => d.date >= from);
+  const held = last30.reduce((x, d) => x + d.held, 0), rel = last30.reduce((x, d) => x + d.released, 0);
+  const pays = (R.payouts || []).slice(0, 40);
+  v.innerHTML = `
+    <div class="stats">
+      <div><div class="k">In reserve now</div><div class="v">${money(R.balance, true)}</div><div class="hint">held minus released since ${esc(dayLabel(R.since))}</div></div>
+      <div><div class="k">Held, last 30 days</div><div class="v neg">${money(held, true)}</div></div>
+      <div><div class="k">Released, last 30 days</div><div class="v green">${money(rel, true)}</div></div>
+      <div><div class="k">Paid to bank, last 30 days</div><div class="v">${money(pays.filter(p => p.date >= from).reduce((x, p) => x + p.paid, 0), true)}</div>${R.pendingPayout ? `<div class="hint">${money(R.pendingPayout, true)} settled, not paid yet</div>` : ''}</div>
+    </div>
+    <section><h2>Payouts</h2>
+      <p class="hint">Each payout is what TikTok settled that day minus what it held in reserve, plus any reserve it released. Open one to see which days' orders it paid for.</p>
+      <div class="scroll"><table class="pay"><thead><tr><th>Payout</th><th>Settled</th><th>Held</th><th>Released</th><th>Paid to bank</th><th></th></tr></thead><tbody>
+      ${pays.map((p, i) => { const key = p.statements.join(','), bd = payoutBD(p); return `
+        <tr class="prow" data-i="${i}"><td>${esc(dayLabel(p.date, true))}</td><td>${money(p.settled)}</td><td class="${p.held ? 'neg' : ''}">${p.held ? money(p.held) : ''}</td><td class="${p.released ? 'green' : ''}">${p.released ? money(p.released) : ''}</td><td><b>${money(p.paid)}</b></td>
+          <td><button class="btn" data-open="${i}" style="padding:3px 10px;font-size:13px">${S.payOpen === key ? 'Hide' : 'By order day'}</button></td></tr>
+        ${S.payOpen === key ? `<tr><td colspan="6" style="text-align:left;background:var(--bg)">${bd ? bdTable(p, bd) : `<p class="hint" style="margin:6px 0">${esc(S.payProgress[key] || 'Working it out…')}</p>`}</td></tr>` : ''}`; }).join('')}
+      </tbody></table></div>
+    </section>`;
+  $$('[data-open]', v).forEach(b => b.onclick = () => {
+    const p = pays[+b.dataset.open], key = p.statements.join(',');
+    S.payOpen = S.payOpen === key ? null : key; renderPayouts();
+    if (S.payOpen && !payoutBD(p)) breakDown(p);
+  });
+}
+function payoutBD(p){
+  const parts = p.statements.map(id => S.payoutBD[id]); if (parts.some(x => !x)) return null;
+  const days = {}; let payable = 0, ok = true;
+  parts.forEach(b => { payable += b.payable; ok = ok && b.checks; b.days.forEach(d => { const g = (days[d.date] ||= { orders: 0, amount: 0, held: 0, released: 0 }); g.orders += d.orders; g.amount += d.amount; g.held += d.held; g.released += d.released; }); });
+  return { payable, ok, days: Object.entries(days).map(([date, g]) => ({ date, ...g })).sort((a, b) => b.date.localeCompare(a.date)) };
+}
+function bdTable(p, bd){
+  const tot = bd.days.reduce((x, d) => x + d.amount, 0) || 1;
+  return `<table style="margin:4px 0"><thead><tr><th>Orders placed</th><th>Orders</th><th>Amount in this payout</th><th>% of payout</th><th>Reserve held</th><th>Reserve released</th></tr></thead><tbody>
+    ${bd.days.map(d => `<tr><td>${d.date === 'other' ? 'Other (no order date)' : esc(dayLabel(d.date, true))}</td><td>${d.orders || ''}</td><td>${money(d.amount)}</td>
+      <td><div class="row" style="justify-content:flex-end;gap:8px"><div class="meter" style="width:80px"><i style="width:${Math.max(0, Math.min(100, d.amount / tot * 100))}%"></i></div>${pct(d.amount / tot)}</div></td>
+      <td class="${d.held ? 'neg' : ''}">${d.held ? money(d.held) : ''}</td><td class="${d.released ? 'green' : ''}">${d.released ? money(d.released) : ''}</td></tr>`).join('')}
+  </tbody></table>${bd.ok ? '' : `<p class="hint">These add up to ${money(tot)}, not exactly the ${money(bd.payable)} paid, so treat the split as close, not exact.</p>`}`;
+}
+async function breakDown(p){
+  const key = p.statements.join(',');
+  for (const id of p.statements){
+    if (S.payoutBD[id]) continue;
+    let token = '', carry = '', guard = 0;
+    while (guard++ < 40){
+      const r = await req(`payouts?statement=${id}${token ? '&page_token=' + encodeURIComponent(token) : ''}${carry ? '&carry=' + encodeURIComponent(carry) : ''}`).catch(e => ({ error: e.message }));
+      if (r.error){ S.payProgress[key] = `Couldn't break this down: ${r.error}`; break; }
+      if (r.done){ S.payoutBD[id] = r.breakdown; break; }
+      token = r.page_token; carry = r.carry;
+      S.payProgress[key] = `Reading TikTok's transactions… ${r.progress}${r.total ? ` of ${r.total}` : ''}`;
+      if (S.tab === 'pay') renderPayouts();
+    }
+  }
+  if (S.tab === 'pay') renderPayouts();
+}
+
 /* ---------- Where the money went ---------- */
 function flowTable(t){
   if (!t.sales && !t.expenses) return '';
@@ -535,6 +614,7 @@ function flowTable(t){
     <tr class="total"><td>GMV</td><td>${money(t.sales)}</td><td>${t.sales ? '100.0%' : ''}</td><td></td></tr>
     <tr class="grp"><td colspan="4">Stream costs</td></tr>
     ${row('Boxes', t.split.boxes)}${row(`TikTok fees`, t.split.fees)}${row('Shipping', t.split.shipping)}${Math.abs(t.split.other) > 0.005 ? row('Other daily costs', t.split.other) : ''}
+    ${reserveOn() && (t.split.held || t.split.released) ? `<tr class="grp"><td colspan="4">TikTok reserve</td></tr>${row('Held back', t.split.held)}${t.split.released ? row('Released (comes back)', -t.split.released) : ''}` : ''}
     <tr class="grp"><td colspan="4">Overhead</td></tr>
     ${ohCats.length ? ohCats.map(([k, n]) => row(k, n)).join('') : `<tr><td colspan="4" style="text-align:left;color:var(--muted)">None in this range. Add payroll, rent and other bills on the Expenses tab.</td></tr>`}
     ${row('Total expenses', t.expenses, 'total')}
@@ -585,7 +665,6 @@ function renderDays(){
     ${missing ? `<div class="banner">${missing} day${missing > 1 ? 's have' : ' has'} sales but nothing logged yet. Add them on the Log a day tab.</div>` : ''}
     ${S.expMissing ? `<div class="banner">Overhead isn't counted yet: there's no Expenses table in Airtable. See the Expenses tab.</div>` : ''}
     ${flowTable(t)}
-    ${reserveHTML(t, a, b)}
 
     <section><h2>By breaker</h2><p class="hint">Each day's sales are split by helmets opened. Profit here is before overhead.</p>
       ${perList.length ? `<div class="scroll"><table><thead><tr><th>Breaker</th>${S.cfg.products.map(p => `<th>${esc(p.name)}</th>`).join('')}<th>Total</th><th>Sales</th><th>Profit</th><th>Per helmet</th></tr></thead><tbody>
@@ -633,7 +712,7 @@ function renderCal(){
   const short = n => { const a = Math.abs(n), sg = n < 0 ? '−' : ''; return a >= 1000 ? `${sg}$${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}k` : `${sg}$${Math.round(a)}`; };
   let net = 0, up = 0, down = 0, live = 0, best = null, worst = null;
   const state = k => {
-    const d = byDate[k], active = d && (d.sales || d.rows.length);
+    const d = byDate[k], active = d && (d.sales || d.rows.length || d.split.held || d.split.released);
     if (k > t) return { cls: 'future' };
     if (!active && !isLiveDay(k)) return { cls: 'off' };
     if (!active && k === t){ net += d ? d.profit : 0; return { cls: 'pending' }; }
@@ -854,6 +933,10 @@ function renderSetup(){
       ${S.hitsInfo?.error ? `<p class="hint neg">${esc(S.hitsInfo.error)}</p>` : S.hitsInfo ? `<p class="hint">Connected: ${Object.keys(S.hits).length} days, ${Object.values(S.hits).reduce((a, h) => a + h.total, 0)} helmets.${(() => { const n = Object.values(S.hits).reduce((a, h) => a + Object.values(h.cells[''] || {}).reduce((x, y) => x + y, 0), 0); return n ? ` ${n} have no Hit By yet and show as Unassigned. Set them on the hits site's admin page (filter "No hit by yet", select all, Set hit by).` : ' Every hit has a Hit By.'; })()}</p>` : ''}
       <div class="row"><label>Hits with no product count as<select class="inp" id="hitsProd">${S.cfg.products.map(p => `<option ${p.name === hitsDefault().name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>
     </section>
+    <section><h2>TikTok reserve</h2><p class="hint">TikTok holds part of each payout and releases it later. When on, each day's profit subtracts what TikTok actually held and adds back what it released (Payouts tab). Days not paid out yet use an estimate.</p>
+      <div class="row"><label class="row"><input type="checkbox" id="rvOn" ${reserveOn() ? 'checked' : ''}> Count the reserve in daily profit</label>
+        <label class="row">Estimate for unpaid days <input type="number" id="rvPct" min="0" max="50" step="0.5" value="${Number(S.cfg.reservePct ?? 5)}" style="width:70px">% of GMV</label></div>
+    </section>
     <section><h2>Fees</h2><p class="hint">Used for any day where you haven't typed fees yourself.</p>
       <div class="row"><label>Default fees %<input type="number" step="0.1" id="feePct" value="${feePct()}"></label>
         <label>Taken from<select id="feeBase" style="background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;color:var(--text)"><option value="gmv" ${S.cfg.feeBase !== 'sales' ? 'selected' : ''}>GMV (includes shipping)</option><option value="sales" ${S.cfg.feeBase === 'sales' ? 'selected' : ''}>Item sales only</option></select></label></div>
@@ -879,6 +962,8 @@ function renderSetup(){
   $$('[data-rmp]', v).forEach(b => b.onclick = () => { if (!confirm('Remove this product? Its Airtable column stays.')) return; S.cfg.products.splice(+b.dataset.rmp, 1); saveConfig(); renderSetup(); });
   $('#feePct').onchange = e => { S.cfg.feePct = Number(e.target.value) || 0; saveConfig(); toast(`Fees set to ${S.cfg.feePct}%`); };
   $('#hitsProd').onchange = e => { S.cfg.hitsProduct = e.target.value; saveConfig(); toast(`Hits with no product count as ${e.target.value}`); };
+  $('#rvOn').onchange = e => { S.cfg.reserveOn = e.target.checked; saveConfig(); toast(e.target.checked ? 'Reserve counted in daily profit' : 'Reserve left out of daily profit'); };
+  $('#rvPct').onchange = e => { S.cfg.reservePct = Number(e.target.value) || 0; saveConfig(); toast(`Unpaid days estimate ${S.cfg.reservePct}% held`); };
   $('#feeBase').onchange = e => { S.cfg.feeBase = e.target.value; saveConfig(); toast('Fees updated'); };
   $('#addProd').onclick = () => { const n = prompt('Product name (e.g. Riddell Minis):'); if (!n) return; const c = Number(prompt('Cost per box:', '0')) || 0; S.cfg.products.push({ name: n.trim(), field: `${n.trim()} Boxes`, cost: c }); saveConfig(); renderSetup(); toast(`Add a number column called “${n.trim()} Boxes” in Airtable`); };
   $$('[data-rmb]', v).forEach(b => b.onclick = () => { S.cfg.breakers.splice(+b.dataset.rmb, 1); saveConfig(); renderSetup(); });
@@ -948,7 +1033,7 @@ async function loadPast(d){
   if (h.recent) S.dayHits[d] = h.recent;
   if (S.tab === 'today' && (S.viewDate || todayK()) === d) paintLive(true);
 }
-function render(){ ({ today: renderToday, days: renderDays, log: renderLog, cal: renderCal, exp: renderExpenses, setup: renderSetup })[S.tab](); }
+function render(){ ({ pay: renderPayouts, today: renderToday, days: renderDays, log: renderLog, cal: renderCal, exp: renderExpenses, setup: renderSetup })[S.tab](); }
 $$('nav button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; $$('nav button').forEach(x => x.setAttribute('aria-selected', x === b)); render(); });
 
 (async () => {
@@ -959,7 +1044,13 @@ $$('nav button').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; $$('nav
   render();
   await guarded(loadAll);
   try { S.tiktok = await req('tiktok-auth?action=status'); } catch (e){ S.tiktok = { connected: false, error: e.message }; }
-  if (S.tiktok?.connected){ startLive(); paintLive(); req('reserve').then(r => { S.reserve = r; if (S.tab === 'days') render(); }).catch(e => { S.reserve = { error: e.message, days: [] }; }); } else if (S.tab === 'days' || S.tab === 'today') render();
+  if (S.tiktok?.connected){
+    startLive(); paintLive();
+    req('reserve').then(r => { S.reserve = { ...r, byDate: Object.fromEntries((r.days || []).map(d => [d.date, d])) }; })
+      .catch(e => { S.reserve = { error: e.message, days: [] }; })
+      .then(() => { if (['days', 'cal', 'pay', 'today'].includes(S.tab)) render(); });
+    req('payouts').then(r => { Object.assign(S.payoutBD, r.breakdowns || {}); if (S.tab === 'pay') renderPayouts(); }).catch(() => {});
+  } else if (S.tab === 'days' || S.tab === 'today') render();
   render();
 })();
 </script>
